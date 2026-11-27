@@ -1,0 +1,35 @@
+.theme-view{--a:#ffb000;--a2:#ffcf5c;--ad:#7a5500;--af:#3a2a00;--bg:#0d0a05;--mono:"Cascadia Mono",Consolas,"Microsoft YaHei UI",monospace}
+*{box-sizing:border-box}.theme-view{margin:0;height:100%;overflow:hidden}
+.theme-view{background:var(--bg);color:var(--a);font:13px/1.55 var(--mono);display:grid;grid-template-rows:34px 30px minmax(0,1fr) 28px 30px;text-shadow:0 0 6px #ffb00055}
+.theme-view::after{content:"";position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,#0000 0 2px,#00000040 2px 3px),radial-gradient(120% 100% at 50% 50%,transparent 60%,#000a)}
+.bar{display:flex;align-items:center;gap:0;background:var(--a);color:#000;text-shadow:none;font-weight:700}
+.bar span{padding:0 14px;height:100%;display:flex;align-items:center}
+.bar .inv{background:#000;color:var(--a)}
+.bar .sp{flex:1}
+.path{display:flex;align-items:center;padding:0 14px;gap:6px;border-bottom:1px solid var(--af);color:var(--ad)}
+.path b{color:var(--a2)}
+.cols{display:grid;grid-template-columns:200px 250px minmax(0,1fr) 420px;min-height:0}
+.col{border-right:1px solid var(--af);padding:6px 0;overflow:hidden}
+.col h6{margin:0;padding:2px 12px 6px;font:700 11px var(--mono);color:var(--ad);letter-spacing:.15em}
+.r{display:flex;gap:10px;padding:0 12px;height:23px;align-items:center;white-space:nowrap}
+.r .k{color:var(--ad);width:14px}
+.r .n{overflow:hidden;text-overflow:ellipsis;flex:1}
+.r .c{color:var(--ad)}
+.r.on{background:var(--a);color:#000;text-shadow:none;font-weight:700}.r.on .k,.r.on .c{color:#000}
+.r.par{background:var(--af);color:var(--a2)}.r.par .c{color:var(--a)}
+.r.mk .n::before{content:"* ";color:var(--a2)}
+.r.mk{color:var(--a2)}
+.files .r{display:grid;grid-template-columns:16px minmax(0,1fr) 70px 86px 52px;gap:12px}
+.files .r .s{text-align:right}
+.files .hd{color:var(--ad);font-size:11px}
+.pv{padding:14px 16px;display:flex;flex-direction:column;gap:10px;overflow:hidden}
+.img{height:250px;background:none center/cover;filter:grayscale(1) sepia(1) saturate(5) hue-rotate(-12deg) contrast(1.25) brightness(.95);image-rendering:pixelated;border:1px solid var(--ad);position:relative}
+.meta{display:grid;grid-template-columns:90px 1fr;row-gap:1px}
+.meta dt{color:var(--ad)}.meta dd{margin:0;color:var(--a2)}
+.ascii{color:var(--ad);font-size:12px;white-space:pre;line-height:1.25}
+.wave{display:flex;align-items:center;gap:2px;height:36px}.wave i{flex:1;background:var(--a);opacity:.8}
+.status{display:flex;align-items:center;padding:0 14px;gap:18px;border-top:1px solid var(--af);color:var(--ad)}
+.status b{color:var(--a)}
+.cmd{display:flex;align-items:center;padding:0 14px;background:#000;gap:4px;color:var(--a2)}
+.cur{width:9px;height:17px;background:var(--a);animation:b 1s steps(1) infinite}@keyframes b{50%{opacity:0}}
+.keys{margin-left:auto;display:flex;gap:14px;color:var(--ad)}.keys b{color:#000;background:var(--a);padding:0 5px;text-shadow:none}

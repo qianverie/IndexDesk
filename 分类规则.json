@@ -1,0 +1,20 @@
+{
+  "文档": "pdf doc docx docm dot dotx odt rtf txt text md markdown rst epub mobi azw azw3 chm wps pages",
+  "表格与数据": "xls xlsx xlsm xlsb ods csv tsv dta parquet feather sav numbers et",
+  "演示": "ppt pptx pptm pps ppsx odp keynote dps",
+  "图片与设计": "jpg jpeg jfif png apng gif webp heif heic avif bmp tif tiff ico svg svgz raw dng arw nef cr2 cr3 psd psb ai eps fig xd sketch kra xcf afdesign afphoto",
+  "视频与字幕": "mp4 mkv mov avi wmv webm flv m4v mpeg mpg m2ts 3gp rmvb vob srt ass ssa vtt",
+  "音频": "mp3 wav flac aac m4a ogg opus wma aiff aif ape mid midi amr",
+  "压缩与备份": "zip rar 7z tar gz tgz bz2 tbz2 xz txz zst cab arj bak backup old",
+  "安装包与程序": "exe msi msix msixbundle msp appx appxbundle apk deb rpm pkg dmg jar com scr",
+  "代码与脚本": "py pyw ipynb js jsx mjs cjs ts tsx vue svelte html htm css scss sass less c h cc cpp hpp cs java kt kts go rs php rb swift lua sh ps1 psm1 bat cmd vbs sql r dart scala groovy gradle vb tsbuildinfo",
+  "编译与构建产物": "o rmeta rlib pyc pyo class beam elc ilk",
+  "数据库": "db db3 sqlite sqlite3 mdb accdb mdf ldf realm duckdb",
+  "三维与 CAD": "dwg dxf step stp igs iges stl obj fbx glb gltf blend max 3ds skp sldprt sldasm 3mf",
+  "镜像与虚拟磁盘": "iso img wim esd vhd vhdx vmdk vdi qcow qcow2 ova ovf",
+  "配置与日志": "ini cfg conf config json jsonl yaml yml toml xml log manifest properties env",
+  "字体": "ttf otf ttc woff woff2 fon",
+  "系统与运行库": "dll sys ocx drv mui efi cpl pyd pdb ax so dylib",
+  "邮件与日历": "eml msg pst ost mbox ics vcf",
+  "快捷方式": "lnk url"
+}

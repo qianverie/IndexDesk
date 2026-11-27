@@ -1,0 +1,42 @@
+.theme-view{--acc:#c6ff3d;--txt:#f2f2f0;--mut:#9b9b97;--dim:#62625f}
+*{box-sizing:border-box}.theme-view{margin:0;height:100%;overflow:hidden}
+.theme-view{font:13px "Segoe UI Variable Text","Microsoft YaHei UI",sans-serif;color:var(--txt);background:#0a0a0a;display:grid;place-items:center}
+.theme-view::before{content:"";position:fixed;inset:-10%;background:radial-gradient(40% 50% at 20% 25%,#2b4a12 0,transparent 70%),radial-gradient(35% 45% at 85% 80%,#1d2f4f 0,transparent 70%),radial-gradient(30% 30% at 70% 15%,#3a1f3d 0,transparent 70%);filter:blur(30px)}
+svg{width:16px;height:16px;flex:none}
+.pal{position:relative;width:1180px;height:760px;border-radius:22px;background:#151514e6;backdrop-filter:blur(40px);border:1px solid #ffffff1a;box-shadow:0 40px 120px #000c,inset 0 1px 0 #ffffff14;display:grid;grid-template-rows:auto auto minmax(0,1fr) 44px;overflow:hidden}
+.q{display:flex;align-items:center;gap:14px;padding:22px 26px 16px;font-size:26px;font-weight:300}
+.q svg{width:24px;height:24px;color:var(--mut)}
+.tok{font-size:13px;font-weight:600;padding:5px 10px;border-radius:7px;background:var(--acc);color:#111;display:flex;gap:6px;align-items:center}
+.tok.g{background:#ffffff14;color:var(--txt);font-weight:500}
+.caret{width:2px;height:30px;background:var(--acc);margin-left:-10px;animation:b 1s steps(1) infinite}@keyframes b{50%{opacity:0}}
+.q .cnt{margin-left:auto;font-size:12px;color:var(--mut);font-weight:400}
+.q .cnt b{color:var(--acc);font-weight:600}
+.fac{display:flex;gap:6px;padding:0 26px 14px;border-bottom:1px solid #ffffff12}
+.fac span{display:flex;align-items:center;gap:6px;padding:5px 11px;border-radius:99px;font-size:12px;color:var(--mut);border:1px solid #ffffff12}
+.fac span i{width:7px;height:7px;border-radius:50%}
+.fac span em{font-style:normal;color:var(--dim);font-size:11px}
+.fac .on{background:#ffffff14;color:var(--txt);border-color:#ffffff26}
+.body{display:grid;grid-template-columns:minmax(0,1fr) 440px;min-height:0}
+.list{padding:10px 12px;overflow:hidden;border-right:1px solid #ffffff10}
+.gh{display:flex;justify-content:space-between;font-size:11px;color:var(--dim);letter-spacing:.12em;padding:12px 14px 6px}
+.r{display:flex;align-items:center;gap:13px;height:50px;padding:0 14px;border-radius:11px}
+.r .ic{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;background:#ffffff0d center/cover;flex:none}
+.r .nm{min-width:0;flex:1}.r .nm b{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.r .nm b mark{background:none;color:var(--acc);font-weight:700}
+.r .nm small{color:var(--dim);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.r .m{font-size:11.5px;color:var(--mut);text-align:right;white-space:nowrap}
+.r.on{background:#ffffff12;box-shadow:inset 0 0 0 1px #ffffff1c}
+.r.on .k{display:flex}.r .k{display:none;gap:4px}
+kbd{font:600 10.5px "Segoe UI";padding:3px 6px;border-radius:5px;background:#ffffff14;color:var(--txt);border:1px solid #ffffff14}
+.pv{padding:22px;display:flex;flex-direction:column;gap:16px;overflow:hidden}
+.pv .img{flex:1;min-height:0;border-radius:14px;background:none center 20%/cover;box-shadow:0 20px 50px #0008;position:relative}
+.pv .img::after{content:"";position:absolute;left:12px;bottom:12px;font-size:11px;padding:4px 8px;border-radius:6px;background:#000a}
+.pv h3{margin:0;font:600 19px "Segoe UI Variable Display","Microsoft YaHei UI"}
+.pv .path{color:var(--mut);font-size:12px;margin-top:-10px;word-break:break-all}
+.pv .acts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.pv .acts span{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:10px;background:#ffffff0d;font-size:12.5px}
+.pv .acts span:first-child{background:var(--acc);color:#111;font-weight:600}
+.pv .acts span:first-child kbd{background:#0000001f;color:#111;border-color:transparent}
+.foot{display:flex;align-items:center;gap:18px;padding:0 22px;border-top:1px solid #ffffff10;font-size:11.5px;color:var(--dim)}
+.foot span{display:flex;gap:6px;align-items:center}
+.foot .brand{color:var(--mut);display:flex;gap:8px;align-items:center;margin-right:auto}.foot .brand i{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}

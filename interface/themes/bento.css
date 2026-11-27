@@ -1,0 +1,28 @@
+.theme-view{color-scheme:light}
+.top{min-width:0}.top .btn{flex:none;white-space:nowrap}.top .icon-only{padding:8px 10px}
+.tabs{overflow:auto;scrollbar-width:none}.tabs button,.sug button{flex:none;border:0;padding:0;background:none;color:inherit}.tabs button span,.sug button span{display:block;white-space:nowrap}
+.grid{overflow:auto;scrollbar-width:thin;padding:0 5px 5px 0}
+.search .soft-input{font-size:15px;font-weight:500}
+.t h3 .more{border:0;border-bottom:2px solid!important;white-space:nowrap}
+.rc>div,.ag .app-tile{cursor:pointer}.rc .theme-thumb{background-color:#dedacf;color:#554e41}.rc .theme-thumb>svg{width:33px;height:33px}
+.disk .v .unit{font-size:15px}.ty{text-align:left;border:2.5px solid var(--ink);min-width:0}.ty span{white-space:nowrap}
+.ag .app-tile{position:relative;min-width:0}.ag .app-tile strong{width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ag .pin,.bento-item .pin{position:absolute;right:0;top:0;border:1px solid var(--ink);border-radius:5px;background:#fff;padding:1px 4px;font-size:12px}
+.ag .pin:not([data-pinned]),.bento-item .pin:not([data-pinned]){opacity:0}
+.ag .app-tile:hover .pin,.ag .app-tile:focus-within .pin,.bento-item:hover .pin,.bento-item:focus-within .pin{opacity:1}
+.cl{overflow:auto;scrollbar-width:thin}.cl div{cursor:pointer}.cl div>span:nth-child(2){min-width:0}.cl div b,.cl div small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cl div em{flex:none}
+.chart div,.music{min-width:0}.music .pl{padding:0;border:2px solid #111;flex:none}.music .audio-title{min-width:0;flex:1}.music .audio-title :is(b,small){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bento-browser{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-height:0;gap:12px}
+.bento-controls{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.bento-controls label{display:flex;align-items:center;gap:7px;min-width:160px;flex:1;border:2.5px solid var(--ink);border-radius:10px;background:#fff;padding:7px 9px}
+.bento-controls select{padding:6px;background:#fff;border:2px solid var(--ink);border-radius:8px;max-width:160px}
+.bento-items{display:grid;grid-template-columns:repeat(auto-fill,minmax(152px,1fr));align-content:start;gap:11px;overflow:auto;padding:3px 5px 8px 1px;scrollbar-width:thin}
+.bento-item{position:relative;min-width:0;border:2.5px solid var(--ink);border-radius:14px;box-shadow:3px 3px 0 #111;background:#fff;overflow:hidden}
+.bento-item.on{outline:3px dashed var(--ink);outline-offset:2px}
+.bento-item .tile-image{height:104px;border-bottom:2.5px solid var(--ink);background:var(--tile-color) center/cover}.bento-item .tile-image svg{width:30px;height:30px}
+.bento-item .caption{padding:7px 9px}.bento-item .pin{right:6px;top:6px}
+.bento-foot,.bento-selection{display:flex;align-items:center;gap:8px;min-width:0}.bento-foot{justify-content:flex-end}.bento-foot .btn{padding:4px 9px}.bento-foot .theme-status{margin-right:auto}
+.bento-selection{position:absolute;right:25px;bottom:23px;background:var(--y);border:2.5px solid var(--ink);box-shadow:var(--sh);padding:9px 11px;border-radius:11px;z-index:5;max-width:calc(100% - 50px)}
+.bento-selection button{border:2px solid var(--ink);background:#fff;border-radius:7px;padding:4px 7px;white-space:nowrap}
+@media(max-width:1050px){.top .logo{font-size:17px}.top .tabs{margin-left:8px}.top .tabs span{padding:6px 10px}.top .btn{padding:7px 9px}.grid{gap:10px}.t{padding:11px 12px}.t.types{padding:0}.search .hi{font-size:26px}.search .q{padding:8px 10px}.search .sug{gap:3px}.search .sug span{padding:3px 6px;font-size:10px}.disk .v{font-size:33px}.ty{padding:8px 7px}}
+@media(max-width:900px){.theme-view{padding:12px 15px;gap:10px}.grid{grid-template-rows:repeat(6,minmax(75px,1fr))}.t h3{font-size:12px}.ag{gap:6px}.ag i{width:38px;height:38px}.bento-items{grid-template-columns:repeat(auto-fill,minmax(128px,1fr))}.bento-item .tile-image{height:88px}}

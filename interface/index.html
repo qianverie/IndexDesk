@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:">
+  <title>IndexDesk · Everything</title>
+  <style>/* SCREEN_CSS */</style>
+</head>
+<body data-theme="INITIAL_THEME">
+  <div class="shell">
+    <aside class="sidebar" aria-label="分类导航">
+      <div class="brand">
+        <div class="brand-icon" data-icon="brand"></div>
+        <div><strong>文件库</strong><span>Everything</span></div>
+      </div>
+      <div class="sidebar-scroll">
+        <nav id="collection-nav" aria-label="资料库"></nav>
+        <section class="nav-section">
+          <h2>文件类型</h2>
+          <nav id="file-nav" aria-label="文件类型"></nav>
+        </section>
+        <section class="nav-section">
+          <h2>应用分类</h2>
+          <nav id="app-nav" aria-label="应用分类"></nav>
+        </section>
+      </div>
+      <div class="sidebar-footer">
+        <span class="drive-icon" data-icon="drive"></span>
+        <div><strong id="disk-title">本机文件库</strong><span id="disk-subtitle">Everything 索引</span></div>
+        <span class="status-dot" id="disk-dot" aria-hidden="true"></span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="search-box">
+          <span data-icon="search"></span>
+          <input type="search" id="search" placeholder="搜索文件名、路径或应用" aria-label="搜索文件名、路径或应用" autocomplete="off">
+          <button class="icon-button search-clear" id="clear-search" title="清空搜索" aria-label="清空搜索" data-icon="close" hidden></button>
+          <kbd id="search-shortcut">Ctrl + F</kbd>
+        </div>
+        <div class="top-actions">
+          <button class="button quiet" id="export" type="button"><span data-icon="download"></span>导出</button>
+          <button class="button primary" id="refresh" type="button"><span data-icon="refresh"></span>刷新目录</button>
+          <button class="icon-button settings-button" type="button" id="theme-button" data-icon="grid" title="切换主题" aria-label="切换主题"></button>
+          <button class="icon-button settings-button" type="button" id="settings-button" data-icon="settings"
+                  title="索引设置" aria-label="索引设置" aria-haspopup="dialog"></button>
+        </div>
+      </header>
+
+      <div id="body-scroll" class="body-scroll">
+        <section class="browse-head" aria-labelledby="view-name">
+          <div class="browse-copy">
+            <p class="breadcrumb"><span id="crumb-icon"></span><span id="crumb">资料库</span></p>
+            <h1 id="view-name">图片</h1>
+            <p id="view-total" class="view-total" aria-live="polite">正在读取本机目录</p>
+          </div>
+          <div class="hero-art" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div id="hero-preview" class="hero-preview" aria-hidden="true"></div>
+        </section>
+        <div class="toolbar">
+          <div class="toolbar-heading"><span data-icon="grid"></span><span id="grid-title">项目</span></div>
+          <div class="filters">
+            <label class="filter-control" id="format-control">
+              <span data-icon="filter"></span><select id="format" aria-label="文件格式"><option value="">所有格式</option></select><span class="chevron" data-icon="down"></span>
+            </label>
+            <label class="filter-control">
+              <span data-icon="sort"></span><select id="order" aria-label="排序方式"><option>最近修改</option><option>名称 A–Z</option><option>从大到小</option></select><span class="chevron" data-icon="down"></span>
+            </label>
+          </div>
+        </div>
+        <div id="results-grid" class="card-grid" aria-label="文件和应用" aria-busy="true"></div>
+        <div class="empty-state" id="empty" hidden><span data-icon="search"></span><strong id="empty-title"></strong><p id="empty-note"></p></div>
+      </div>
+
+      <footer class="lower">
+        <div class="selection-strip" id="selection-strip" hidden>
+          <span id="selection-icon" class="selection-icon"></span>
+          <div class="selection-label"><strong id="selection-name"></strong><span id="selection-path"></span></div>
+          <div class="selection-actions">
+            <button class="button quiet" id="copy" type="button"><span data-icon="copy"></span>复制路径</button>
+            <button class="button quiet" id="locate" type="button"><span data-icon="folder"></span>定位</button>
+            <button class="button primary" id="open" type="button"><span data-icon="external"></span>打开</button>
+          </div>
+        </div>
+        <div class="footer">
+          <p id="status" class="footer-status" role="status"><span class="subtle-dot"></span><span id="status-text">正在连接本机目录</span></p>
+          <div class="pagination" aria-label="翻页">
+            <button class="icon-button" id="previous" type="button" title="上一页" aria-label="上一页" data-icon="left" disabled></button>
+            <span id="page-label">–</span>
+            <button class="icon-button" id="next" type="button" title="下一页" aria-label="下一页" data-icon="right" disabled></button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <div id="alternate-theme" hidden></div>
+
+  <dialog id="settings" class="dialog">
+    <form method="dialog">
+      <div class="dialog-head"><h2>索引设置</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
+      <label class="dialog-label" for="source">Everything 实例</label>
+      <select id="source"><option value="FileCatalog">便携版目录索引</option><option value="">Everything 默认实例</option></select>
+      <p class="dialog-note">选择来源后，下次刷新将从此实例读取数据。</p>
+      <div class="dialog-actions"><button class="button quiet" type="button" id="rebuild">重新筛选现有索引</button><button class="button primary" value="save">完成</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="category-dialog" class="dialog">
+    <form method="dialog">
+      <div class="dialog-head"><h2>调整应用分类</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
+      <p class="dialog-note" id="category-item"></p>
+      <label class="dialog-label" for="app-category">应用分类</label>
+      <select id="app-category"></select>
+      <div class="dialog-actions"><button class="button quiet" value="cancel">取消</button><button class="button primary" value="save">保存分类</button></div>
+    </form>
+  </dialog>
+
+  <div id="context-menu" class="context-menu" role="menu" aria-label="项目操作" hidden></div>
+  <div id="notice" class="notice" role="status" hidden></div>
+  <dialog id="theme-dialog" class="dialog">
+    <form method="dialog">
+      <div class="dialog-head"><h2>切换主题</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
+      <div id="theme-options"></div>
+    </form>
+  </dialog>
+  <dialog id="shared-dialog" class="dialog">
+    <form method="dialog">
+      <div class="dialog-head"><h2 id="shared-heading"></h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
+      <div id="shared-content"></div>
+    </form>
+  </dialog>
+  <script>/* SCREEN_SCRIPT */</script>
+</body>
+</html>

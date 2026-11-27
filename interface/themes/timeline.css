@@ -1,0 +1,40 @@
+.theme-view{color-scheme:light}
+.top{padding-top:18px;gap:13px;min-width:0}
+.top .search{margin-left:28px;min-width:115px}
+.types{overflow:auto;scrollbar-width:none;min-width:0}
+.types button{border:0;padding:0;background:none;color:inherit;white-space:nowrap}
+.types span{white-space:nowrap}
+.top .theme-tools button{width:27px;height:31px;display:grid;place-items:center;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--mut);padding:0}
+.filters{display:flex;align-items:center;position:relative;flex:none}
+.filters summary{display:grid;place-items:center;width:27px;height:31px;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--mut);list-style:none;cursor:pointer}
+.filters summary::-webkit-details-marker{display:none}
+.filters .drop{display:grid;gap:7px;position:absolute;z-index:6;right:0;top:35px;width:185px;padding:9px;border:1px solid var(--line);border-radius:10px;background:#fff;box-shadow:0 12px 24px #0002}
+.filters .drop select{border:1px solid var(--line);border-radius:6px;background:#fff;padding:5px;min-width:0}
+.heat p{overflow-wrap:anywhere}
+.cal{min-width:0}
+.cal i[role=button]{cursor:pointer}
+.cal i:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.wrap{height:calc(100% - 211px)}
+.river{overflow:auto;scrollbar-width:thin;scrollbar-color:#d1c9bb transparent}
+.dl .bars{max-width:100%;padding-left:3px}
+.flow{min-height:112px}
+.chip{min-height:62px}
+.ph .photo{background-color:#dcd8ce;background-position:center;background-size:cover}
+.ph .photo>svg{height:25px;width:25px;color:var(--mut)}
+.ph.selected,.chip.selected{box-shadow:0 0 0 2px var(--acc),0 10px 30px #2f6bff30}
+.badge:not(:empty){pointer-events:none}
+.scrub{overflow:auto;scrollbar-width:none}
+.scrub button{color:var(--mut);padding:6px 3px;border:0;background:none;white-space:nowrap}
+.scrub button.on{background:var(--ink);color:white}
+.pop{z-index:4}
+.pop .float-image{background-color:#332f29}
+.pop .float-image.has-image svg{display:none}
+.pop .label{min-width:0;flex:1;overflow:hidden}
+.pop .a button{border:0;background:none;padding:0}
+.pop .a button:not(:first-child) span{background:#ffffff1a}
+.pop .a button svg{width:15px;height:15px}
+.timeline-status{position:absolute;bottom:11px;left:40px;max-width:43%;color:var(--mut);font-size:11.5px}
+.theme-view .flow .more{align-self:center;color:var(--acc);padding:5px 9px!important}
+.sentinel{min-height:20px}
+@media(max-width:1150px){.top{padding-inline:24px;gap:8px}.top .search{margin-left:10px}.types span{padding:6px}.heat{margin-inline:24px}.wrap{padding-inline:24px}.pop{right:39px}.timeline-status{left:24px}}
+@media(max-width:900px){.top{padding-inline:14px;gap:7px}.top .search{margin-left:0}.top .theme-tools{gap:4px}.heat{margin-inline:14px;margin-top:12px;padding:10px 12px;grid-template-columns:120px minmax(0,1fr);gap:12px}.heat h2{font-size:28px}.heat p{font-size:11px}.cal{grid-template-rows:repeat(7,8px);gap:2px}.wrap{padding-inline:14px;height:calc(100% - 168px)}.day{grid-template-columns:100px minmax(0,1fr)}.day::before{left:99px}.flow{padding-left:17px}.ph{width:134px}.ph div{height:81px}.chip{width:158px;padding:7px}.pop{right:29px;width:min(360px,52%)}.timeline-status{left:14px}}

@@ -3,9 +3,161 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; media-src http://127.0.0.1:* data:">
   <title>IndexDesk · Everything</title>
   <style>/* SCREEN_CSS */</style>
+  <style id="picker-style">
+.projects-tools, .project-member, .project-member-actions { display:flex; align-items:center; gap:8px; }
+.projects-tools input[type=search] {
+  flex:1; min-width:0; padding:8px 10px; background:var(--panel); color:var(--panel-text);
+  font:inherit; border:1px solid var(--panel-edge); border-radius:min(8px,var(--panel-radius));
+}
+.projects-tools label { margin-left:auto; }
+.projects-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(154px,1fr)); gap:10px; }
+.project-card {
+  display:grid; grid-template-rows:80px auto auto; align-content:start; gap:6px; min-width:0; padding:9px;
+  border:var(--panel-weight) solid var(--panel-edge); border-radius:var(--panel-radius);
+  background:var(--panel); text-align:left;
+}
+.project-card:hover { background:var(--panel-hover); }
+.project-cover { display:grid; place-items:center; overflow:hidden; border-radius:min(6px,var(--panel-radius)); background:var(--panel-hover); }
+.project-cover svg { width:26px; height:26px; }
+.project-cover img { display:block; width:100%; height:80px; object-fit:cover; }
+.project-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.project-meta time { display:block; margin-top:3px; }
+.project-meta, .project-confirmed { color:var(--panel-muted); }
+.project-collection { margin-block:12px; }
+.project-collection > summary { cursor:pointer; font-weight:700; padding:9px 12px; margin-bottom:8px;
+  background:var(--panel); color:var(--panel-text); border:var(--panel-weight) solid var(--panel-edge); border-radius:var(--panel-radius); }
+.project-collection > summary:hover { background:var(--panel-hover); }
+.project-section { margin:16px 0 5px; }
+.project-member { padding:7px 0; border-top:1px solid var(--panel-edge); align-items:flex-start; }
+.project-member-info { min-width:0; flex:1; overflow-wrap:anywhere; }
+.project-member-actions { flex:none; }
+.project-member-actions .button { min-height:26px; padding:3px 8px; }
+.project-evidence { font-size:12px; color:var(--panel-muted); }
+.project-evidence summary { cursor:pointer; }
+.project-evidence p { margin:4px 0; }
+#projects-excluded { accent-color:var(--panel-accent); }
+.project-kinds { display:flex; flex-wrap:wrap; gap:6px; margin-top:9px; }
+.project-filter,.project-kind {
+  padding:4px 8px; border:var(--panel-weight) solid var(--panel-edge);
+  border-radius:var(--panel-radius); color:var(--panel-text); background:var(--panel);
+}
+.project-filter[aria-pressed=true],.project-kind { background:var(--panel-accent); color:var(--panel-on-accent); }
+.project-profile { padding:16px 0 7px; }
+.project-profile h3 { font-size:clamp(21px,3vw,34px); margin:9px 0 5px; overflow-wrap:anywhere; }
+#projects-review-title { width:fit-content; }
+#projects-review-title:focus { outline:none; }
+.review-card { display:grid; grid-template-columns:minmax(110px, .6fr) minmax(0,1fr); align-items:start; gap:clamp(12px,3vw,30px);
+  max-width:850px; padding:clamp(12px,2vw,24px); background:var(--panel); color:var(--panel-text);
+  border:var(--panel-weight) solid var(--panel-edge); border-radius:var(--panel-radius); }
+.review-card .project-image-tile { border:var(--panel-weight) solid var(--panel-edge); border-radius:var(--panel-radius); }
+.review-card h4 { margin:0; font-size:1.25rem; }
+.review-info { overflow-wrap:anywhere; min-width:0; }
+.review-info p,.review-info dt { font-size:.85em; color:var(--panel-muted); }
+.review-info p { margin:4px 0 12px; }
+.review-info dd { margin:3px 0 12px; }
+.review-info dd small { display:block; color:var(--panel-muted); margin-top:3px; }
+.review-info .project-member-actions { flex-wrap:wrap; }
+.review-scopes,.review-copy-files { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+.review-scopes [aria-pressed=true],.review-copy-files [aria-pressed=true] { outline:2px solid currentColor; outline-offset:-3px; }
+.review-copy-files { flex-direction:column; align-items:stretch; }
+.review-card .review-copy-files .button { text-align:start; white-space:normal; overflow-wrap:anywhere; }
+@media(max-width:540px){.review-card {grid-template-columns:minmax(0,1fr);} .review-card .project-image-tile {max-height:140px;}}
+.project-profile p { margin:0; color:var(--panel-muted); }
+.project-kind { display:inline-block; font-size:12px; }
+.project-media-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr)); gap:10px; margin-bottom:9px; }
+.project-media-grid .project-media { display:grid; min-width:0; padding:0; overflow:hidden; margin:0; gap:0; }
+.project-media .project-member-info { padding:9px; }
+.project-media .project-member-actions { flex-wrap:wrap; padding:0 9px 9px; }
+.project-image-tile {
+  display:grid; place-items:center; position:relative; width:100%; aspect-ratio:16/10; overflow:hidden;
+  border:0; border-bottom:var(--panel-weight) solid var(--panel-edge); background:var(--panel-hover);
+  color:var(--panel-text); cursor:zoom-in;
+}
+.project-image-tile:hover { filter:brightness(.95); }
+.project-image-tile img { display:block; position:absolute; width:100%; height:100%; inset:0; object-fit:contain; }
+.project-preview { width:min(1020px,calc(100vw - 50px)); max-height:calc(100dvh - 50px); overflow:auto;
+  color:var(--panel-text); background:var(--panel); border:var(--panel-weight) solid var(--panel-edge);
+  border-radius:var(--panel-radius); box-shadow:var(--panel-shadow); }
+.project-preview::backdrop { background:#0008; }
+.project-preview header { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px; }
+.project-preview-body { display:grid; place-items:center; min-height:45px; }
+.project-preview-body img { max-width:100%; max-height:73dvh; object-fit:contain; }
+.project-picture-pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr)); gap:12px; width:100%; }
+.project-picture-pair figure { margin:0; min-width:0; }
+.project-picture-pair figcaption { display:grid; gap:3px; margin:0 0 8px; overflow-wrap:anywhere; }
+.project-picture-pair img { display:block; width:100%; height:min(52dvh,440px); object-fit:contain; }
+.project-video-positions { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+.project-video-positions button[aria-pressed="true"] { outline:2px solid currentColor; outline-offset:-3px; font-weight:700; }
+.project-preview-body video,.project-preview-body .project-sampled-frame { display:block; width:100%; height:min(53dvh,520px); object-fit:contain; background:#181818; }
+.project-player { width:100%; display:grid; gap:10px; }
+.project-player [hidden] { display:none!important; }
+.project-player-controls { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.project-player-controls input { flex:1 1 120px; min-width:60px; accent-color:var(--panel-accent,var(--panel-text)); cursor:pointer; }
+.project-player .project-audio-art { max-height:25dvh; justify-self:center; object-fit:contain; }
+.project-player-controls input[type=range] { appearance:none; height:24px; background:transparent; padding:0; border:0; }
+.project-player-controls input::-webkit-slider-runnable-track { height:6px; border-radius:var(--panel-radius); background:var(--panel-edge); }
+.project-player-controls input::-webkit-slider-thumb { appearance:none; margin-top:-5px; width:16px; height:16px; border-radius:var(--panel-radius); border:2px solid var(--panel-text); background:var(--panel); }
+.project-player-controls input:focus-visible { outline:2px solid var(--panel-text); outline-offset:2px; }
+.project-player-controls output { font-variant-numeric:tabular-nums; }
+
+    @keyframes surface-in {
+      from { opacity: .55; translate: var(--motion-offset); }
+      to { opacity: 1; translate: 0 0; }
+    }
+    @keyframes selection-in {
+      from { box-shadow: inset 0 0 0 2px var(--panel-accent); }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      :where(button,select,summary,[data-item],[role=button]):not(:disabled) {
+        transition: translate var(--motion-time) var(--motion-ease), scale 85ms ease-out,
+          filter var(--motion-time) ease-out, background-color var(--motion-time), box-shadow var(--motion-time);
+      }
+      @media (hover:hover) {
+        :is(button,select,summary,[data-item],[role=button]):not(:disabled):hover {
+          translate: var(--motion-hover); filter: brightness(1.09);
+        }
+      }
+      :is(button,summary,[data-item],[role=button]):not(:disabled):active {
+        scale: var(--motion-press); translate: 0 1px; filter: brightness(.88);
+      }
+      :is([data-item].on,[data-item].selected,.card.selected,[aria-pressed=true]) {
+        animation: selection-in var(--motion-time) ease-out;
+      }
+      :is(.dialog[open],.context-menu:not([hidden]),details[open] > .drop,.bento-selection:not([hidden])),
+      select::picker(select) { animation: surface-in var(--motion-time) var(--motion-ease); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .theme-view, .theme-view *, .theme-view *::before, .theme-view *::after {
+        animation-duration: 0s !important; transition-duration: 0s !important;
+      }
+    }
+    @media (forced-colors: none) {
+      ::-webkit-scrollbar { width: 9px; height: 9px; }
+      ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+      ::-webkit-scrollbar-thumb {
+        background: var(--scroll-thumb, var(--panel-edge)); background-clip: padding-box;
+        border: 2px solid transparent; border-radius: var(--panel-radius);
+      }
+      ::-webkit-scrollbar-thumb:hover { background-color: var(--panel-text); }
+      ::-webkit-scrollbar-button { display: none; }
+    }
+    @supports (appearance: base-select) {
+      select:not([multiple]), select::picker(select) { appearance: base-select; }
+      select::picker(select) {
+        background: var(--panel); color: var(--panel-text); font: 13px var(--panel-font);
+        border: var(--panel-weight) solid var(--panel-edge); border-radius: var(--panel-radius);
+        box-shadow: var(--panel-shadow); padding: 4px; margin-block: 4px;
+        max-height: min(320px, 48dvh); overflow: auto;
+      }
+      select option { padding: 6px 10px; background: var(--panel); color: var(--panel-text); }
+      select option:is(:hover,:focus-visible) { background: var(--panel-hover); outline-offset: -2px; }
+      select option:checked { background: var(--panel-accent); color: var(--panel-on-accent); }
+      .filter-control select::picker-icon { display: none; }
+    }
+  </style>
 </head>
 <body data-theme="INITIAL_THEME">
   <div class="shell">
@@ -45,7 +197,7 @@
           <button class="button primary" id="refresh" type="button"><span data-icon="refresh"></span>刷新目录</button>
           <button class="icon-button settings-button" type="button" id="theme-button" data-icon="grid" title="切换主题" aria-label="切换主题"></button>
           <button class="icon-button settings-button" type="button" id="settings-button" data-icon="settings"
-                  title="索引设置" aria-label="索引设置" aria-haspopup="dialog"></button>
+                  title="设置" aria-label="设置" aria-haspopup="dialog"></button>
         </div>
       </header>
 
@@ -79,6 +231,7 @@
           <span id="selection-icon" class="selection-icon"></span>
           <div class="selection-label"><strong id="selection-name"></strong><span id="selection-path"></span></div>
           <div class="selection-actions">
+            <button class="button quiet" id="selection-projects" type="button"><span data-icon="grid"></span>关联项目</button>
             <button class="button quiet" id="copy" type="button"><span data-icon="copy"></span>复制路径</button>
             <button class="button quiet" id="locate" type="button"><span data-icon="folder"></span>定位</button>
             <button class="button primary" id="open" type="button"><span data-icon="external"></span>打开</button>
@@ -86,46 +239,132 @@
         </div>
         <div class="footer">
           <p id="status" class="footer-status" role="status"><span class="subtle-dot"></span><span id="status-text">正在连接本机目录</span></p>
-          <div class="pagination" aria-label="翻页">
-            <button class="icon-button" id="previous" type="button" title="上一页" aria-label="上一页" data-icon="left" disabled></button>
-            <span id="page-label">–</span>
-            <button class="icon-button" id="next" type="button" title="下一页" aria-label="下一页" data-icon="right" disabled></button>
-          </div>
         </div>
       </footer>
     </main>
   </div>
   <div id="alternate-theme" hidden></div>
 
-  <dialog id="settings" class="dialog">
+  <dialog id="system-pages-dialog" class="dialog" aria-labelledby="system-pages-title">
     <form method="dialog">
-      <div class="dialog-head"><h2>索引设置</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
+      <div class="dialog-head"><h2 id="system-pages-title">Windows 快捷入口</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
+      <input id="system-pages-filter" aria-label="搜索系统入口" placeholder="搜索设置、下载文件夹或电源选项" type="search">
+      <div id="system-pages-list"></div>
+    </form>
+  </dialog>
+  <dialog id="settings" class="dialog" aria-labelledby="settings-title">
+    <form method="dialog">
+      <div class="dialog-head"><h2 id="settings-title">设置</h2><button class="button quiet" type="button" value="cancel">返回</button></div>
+      <div class="settings-groups">
+      <fieldset><legend>索引来源</legend>
       <label class="dialog-label" for="source">Everything 实例</label>
       <select id="source"><option value="FileCatalog">便携版目录索引</option><option value="">Everything 默认实例</option></select>
-      <p class="dialog-note">选择来源后，下次刷新将从此实例读取数据。</p>
-      <div class="dialog-actions"><button class="button quiet" type="button" id="rebuild">重新筛选现有索引</button><button class="button primary" value="save">完成</button></div>
+      <label class="dialog-label" for="index-tool">索引工具</label>
+      <output id="index-tool" aria-live="polite"></output>
+      <div class="index-tool-actions"><button type="button" class="button quiet" id="pick-index-tool">选择 es.exe</button><button type="button" class="button quiet" id="reset-index-tool">恢复自动查找</button></div>
+      <p class="dialog-note">首次建库会读取选定的索引。已有文件库可在首页更新。</p>
+      <button class="button quiet" type="button" id="rebuild">重新筛选现有索引</button>
+      </fieldset>
+      <fieldset><legend>唤出与快捷键</legend>
+      <label class="launcher-key-setting"><input id="win-key-launcher" type="checkbox"> 单按 Win 呼出 IndexDesk</label>
+      <p class="dialog-note">随时按 Ctrl+Alt+I 呼出或收起启动台。</p>
+      </fieldset>
+      <fieldset><legend>自动更新</legend>
+      <label class="launcher-key-setting"><input id="auto-refresh" type="checkbox"> 运行期间每日更新文件库和项目</label>
+      </fieldset>
+      <fieldset><legend>文件整理</legend><button type="button" id="open-organizer" class="button quiet">打开文件整理台</button></fieldset>
+      <fieldset><legend>外观</legend><label class="dialog-label" for="settings-theme">界面视图</label>
+      <select id="settings-theme"></select><label id="bento-motion-setting">便当盒动效<select id="bento-motion"><option value="system">跟随系统</option><option value="full">完整动效</option><option value="reduced">减少动效</option></select></label></fieldset>
+      </div>
+      <p id="index-source-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button class="button quiet" type="button" data-cancel-settings>取消</button><button class="button primary" value="save">保存设置</button></div>
     </form>
   </dialog>
 
-  <dialog id="category-dialog" class="dialog">
+  <dialog id="category-dialog" class="dialog" aria-labelledby="category-title" aria-describedby="category-item">
     <form method="dialog">
-      <div class="dialog-head"><h2>调整应用分类</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
+      <div class="dialog-head"><h2 id="category-title">调整应用分类</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
       <p class="dialog-note" id="category-item"></p>
       <label class="dialog-label" for="app-category">应用分类</label>
       <select id="app-category"></select>
+      <p id="category-status" class="dialog-note" role="status" hidden></p>
       <div class="dialog-actions"><button class="button quiet" value="cancel">取消</button><button class="button primary" value="save">保存分类</button></div>
     </form>
   </dialog>
 
   <div id="context-menu" class="context-menu" role="menu" aria-label="项目操作" hidden></div>
   <div id="notice" class="notice" role="status" hidden></div>
-  <dialog id="theme-dialog" class="dialog">
+  <dialog id="theme-dialog" class="dialog" aria-labelledby="theme-title">
     <form method="dialog">
-      <div class="dialog-head"><h2>切换主题</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
+      <div class="dialog-head"><h2 id="theme-title">切换主题</h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
       <div id="theme-options"></div>
     </form>
   </dialog>
-  <dialog id="shared-dialog" class="dialog">
+  <dialog id="projects-dialog" class="dialog" aria-labelledby="projects-dialog-title">
+    <header class="dialog-head">
+      <h2 id="projects-dialog-title">项目</h2>
+      <button type="button" id="projects-close" class="icon-button" data-icon="close" aria-label="关闭项目"></button>
+    </header>
+    <div class="project-content">
+    <div id="projects-tools" class="projects-tools">
+      <input id="projects-search" type="search" aria-label="搜索项目" placeholder="搜索项目、素材名或路径">
+      <button type="button" class="button quiet" id="projects-review-open" hidden>待确认</button>
+      <button type="button" class="button quiet" id="projects-scan">重新识别</button>
+    </div>
+    <nav id="projects-kinds" class="project-kinds" aria-label="项目与资源类型"></nav>
+    <p id="projects-status" class="dialog-note" role="status"></p>
+    <div id="projects-grid" class="projects-grid"></div>
+    <section id="projects-review" aria-labelledby="projects-review-title" hidden>
+      <div class="projects-tools">
+        <button type="button" id="projects-review-back" class="button quiet">返回项目</button>
+        <button type="button" id="projects-review-switch" class="button quiet" hidden>查看暂缓项</button>
+        <button type="button" id="projects-review-undo" class="button quiet" hidden>撤销上一步</button>
+      </div>
+      <header class="project-profile"><h3 id="projects-review-title" tabindex="-1">核对素材归属</h3>
+        <p id="projects-review-status" role="status"></p></header>
+      <div class="review-scopes" role="group" aria-label="建议类型" id="projects-review-scopes">
+        <button type="button" id="projects-review-clues" class="button quiet">归属线索</button>
+        <button type="button" id="projects-review-copies" class="button quiet">同内容副本</button>
+      </div>
+      <div id="projects-review-card" class="review-card" hidden>
+        <div id="projects-review-thumb"></div>
+        <div class="review-info"><h4 id="projects-review-name"></h4><p id="projects-review-path"></p>
+          <dl><dt>建议归入</dt><dd id="projects-review-target"></dd><dt>关联依据</dt><dd id="projects-review-evidence"></dd></dl>
+          <section id="projects-review-family" hidden>
+            <strong>项目引用的原件</strong><div id="projects-review-originals"></div>
+            <strong id="projects-review-files-label">选择要核对的副本</strong>
+            <div class="review-copy-files" role="group" aria-labelledby="projects-review-files-label" id="projects-review-files"></div>
+          </section>
+          <div class="project-member-actions">
+            <button type="button" id="projects-review-confirm" class="button">确认归属</button>
+            <button type="button" id="projects-review-defer" class="button quiet">稍后再看</button>
+            <button type="button" id="projects-review-defer-group" class="button quiet" hidden>暂缓整组</button>
+            <button type="button" id="projects-review-exclude" class="button quiet">排除</button>
+            <button type="button" id="projects-review-locate" class="button quiet">定位文件</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="projects-details" hidden>
+      <div class="projects-tools"><button type="button" class="button quiet" id="projects-back">返回项目</button>
+      <button type="button" class="button quiet" id="projects-all" hidden>全部项目</button>
+      <button id="projects-launch-pin" type="button" class="button quiet" hidden>固定到启动台</button>
+      <label><input type="checkbox" id="projects-excluded"> 显示已排除项</label></div>
+      <div class="project-profile">
+        <span id="projects-kind" class="project-kind"></span>
+        <h3 id="projects-title"></h3>
+        <p id="projects-description"></p>
+        <button type="button" class="button quiet" id="projects-manual-directory" hidden>打开项目目录</button>
+      </div>
+      <div id="projects-members"></div>
+    </section>
+    <dialog id="project-preview" class="project-preview" aria-labelledby="project-preview-title">
+      <header><strong id="project-preview-title"></strong><button type="button" class="button quiet" id="project-preview-close">关闭</button></header>
+      <div id="project-preview-body" class="project-preview-body"></div>
+    </dialog>
+    </div>
+  </dialog>
+  <dialog id="shared-dialog" class="dialog" aria-labelledby="shared-heading">
     <form method="dialog">
       <div class="dialog-head"><h2 id="shared-heading"></h2><button class="icon-button" value="cancel" aria-label="关闭" data-icon="close"></button></div>
       <div id="shared-content"></div>

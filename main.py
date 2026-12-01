@@ -3,13 +3,17 @@ import json
 import sys
 from pathlib import Path
 
-from catalog import DEFAULT_DATA, PORTABLE_INSTANCE, Catalog, Everything
+from catalog import DEFAULT_DATA, PORTABLE_INSTANCE, Catalog, Everything, read_source_options
 from library import Library
 
 
 def main():
     parser = argparse.ArgumentParser(description="IndexDesk · Everything")
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
+    visual = parser.add_mutually_exclusive_group()
+    visual.add_argument("--launcher", action="store_true")
+    visual.add_argument("--preload", action="store_true")
+    parser.add_argument("--session-hotkeys", action="store_true", help="窗口运行期间监听启动快捷键")
     parser.add_argument("--instance", default=None)
     parser.add_argument("--es", type=Path)
     task = parser.add_mutually_exclusive_group()
@@ -18,14 +22,11 @@ def main():
     task.add_argument("--statistics", action="store_true")
     options = parser.parse_args()
     data = options.data_dir.resolve()
-    settings = data / "source.json"
+    settings = read_source_options(data)
     instance = options.instance
     if instance is None:
-        if settings.is_file():
-            instance = json.loads(settings.read_text(encoding="utf-8"))["instance"]
-        else:
-            instance = PORTABLE_INSTANCE if (data / "Everything.exe").is_file() else ""
-    source = Everything(data, instance, options.es)
+        instance = settings.get("instance", PORTABLE_INSTANCE if (data / "Everything.exe").is_file() else "")
+    source = Everything(data, instance, options.es or settings.get("es") or None)
     catalog = Catalog(data)
     library = Library(catalog)
     if options.refresh:
@@ -39,8 +40,22 @@ def main():
             f"{kind} / {category}": total for (kind, category), total in groups.items()
         }, "formats": len(formats)}, ensure_ascii=False, indent=2))
     else:
+        from launcher_signal import LauncherSignal
+        signal = LauncherSignal(data, False)
+        if signal.existing:
+            if not options.preload:
+                signal.activate()
+            signal.close()
+            return
         from desktop import Desktop
-        Desktop(catalog, library, source).run()
+        desktop = Desktop(catalog, library, source)
+        from threading import Thread
+        def start_listener():
+            Thread(target=signal.watch, args=(desktop._window, options.launcher), daemon=True).start()
+            if options.session_hotkeys:
+                from launcher_hotkey import main as listen_for_keys
+                Thread(target=listen_for_keys, args=(data,), name="session-hotkeys", daemon=True).start()
+        desktop.run(start_hook=start_listener,background=options.preload,launcher=options.launcher)
 
 
 if __name__ == "__main__":
@@ -48,6 +63,8 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         if sys.stderr is None:
+            if "--preload" in sys.argv[1:]:
+                sys.exit(1)
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, str(error), "IndexDesk · Everything", 0x10)
         else:

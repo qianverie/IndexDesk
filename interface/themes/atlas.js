@@ -2,8 +2,10 @@ window.themeHost.register("atlas",(root,c)=>{
   const s=c.state, f=c.viewFilters(), $=selector=>root.querySelector(selector);
   const fmt=n=>Number(n||0).toLocaleString("zh-CN");
   const labels={type:"类型",folder:"文件夹",files:"文件"};
-  let level=f.folder?"files":(s.view.kind?"folder":"type"), metric="size", zoom=1;
-  let version=0, signature="", data=[], overview=[], insights=null, hovered=null, folderPage=0, schedule=0;
+  let level=f.folder||s.filters.text?"files":(s.view.kind?"folder":"type"), metric="size", zoom=1;
+  let ranked=true;
+  f.typeFirst=Boolean(s.filters.text);
+  let version=0, signature="", data=[], overview=[], insights=null, hovered=null, schedule=0;
   const folderCount=100;
   const weight=item=>metric==="size"?(item.size||0):item.count;
   root.innerHTML=`<header class="top"><div class="logo">${c.icon("grid")}</div><div class="crumb" data-crumbs></div>
@@ -14,16 +16,16 @@ window.themeHost.register("atlas",(root,c)=>{
     <button class="ib" data-action="refresh">${c.icon("refresh")}<span>重新扫描</span></button>
     <button class="ib tool" data-action="export" title="导出" aria-label="导出">${c.icon("download")}</button>
     <button class="ib tool" data-action="theme" title="切换主题" aria-label="切换主题">${c.icon("grid")}</button>
-    <button class="ib tool" data-action="settings" title="索引设置" aria-label="索引设置">${c.icon("settings")}</button></header>
+    <button class="ib tool" data-action="settings" title="设置" aria-label="设置">${c.icon("settings")}</button></header>
     <section class="stage"><div class="map-viewport"><div class="map"></div></div><aside class="side">
       <h4>文件库总量</h4><div class="big" data-total></div><div class="stack" data-stack></div><div class="leg" data-legend></div>
       <h4 style="margin-top:6px">悬停 / 选中</h4><div class="card" data-detail></div><div class="ins" data-insights></div></aside></section>
-    <footer class="foot"><span class="help">滚轮缩放 · 单击下钻 · 双击打开 · 右键更多</span>
+    <footer class="foot"><span class="help">Ctrl + 滚轮缩放 · 单击下钻 · 双击打开 · 右键更多</span>
       <span data-progress class="theme-status"></span><div class="sp"></div><button class="clean" data-nonzero hidden>查看未知大小项目</button>
-      <div class="pgr"><button data-map-prev aria-label="上一页">‹</button><span data-map-page></span><button data-map-next aria-label="下一页">›</button></div>
       <div class="lvl">${Object.entries(labels).map(([key,label])=>`<button data-level="${key}"><span>${label}</span></button>`).join("")}</div>
       <label class="zoom">缩放<input type="range" min="1" max="2.5" step=".1" value="1" aria-label="缩放"></label></footer>`;
   const viewport=$(".map-viewport"), map=$(".map");
+  const searching=()=>level==="files" && Boolean(s.filters.text);
   const pathTail=path=>path==="__virtual__"?"Windows 管理的应用":path.split("\\").filter(Boolean).slice(-2).join("\\");
   const groupColor=item=>c.colorOf(item.category || (level==="type"?item.name:s.view.category||s.view.kind) || "图片");
   function controls(){
@@ -31,19 +33,16 @@ window.themeHost.register("atlas",(root,c)=>{
     for(const group of s.data?.groups||[])categories[group.kind+"|"+group.name]=group.name;
     c.opts(root,"[data-category]",categories,s.view.kind?s.view.kind+"|"+s.view.category:"");
     c.opts(root,"[data-format]",c.formatChoices(),s.filters.extension);
-    c.opts(root,"[data-order]",{"最近修改":"最近修改","名称 A–Z":"名称 A–Z","从大到小":"从大到小"},s.filters.order);
+    const orders={"最近修改":"最近修改","名称 A–Z":"名称 A–Z","从大到小":"从大到小"};
+    c.opts(root,"[data-order]",searching()?{"相关度":"相关度",...orders}:orders,searching()&&ranked?"相关度":s.filters.order);
+    $(".seg").hidden=searching();
     $("[data-crumbs]").innerHTML=`<button class="clean crumb-item" data-level="type"><b>本机磁盘 ${c.safe(s.data?.roots||"")}</b></button>
       <span class="sep">›</span><button class="clean crumb-item" data-level="type">全部内容</button>`+
       (s.view.kind?`<span class="sep">›</span><button class="clean crumb-item" data-level="folder" style="color:#4cc2ff">${c.safe(s.view.category||s.view.kind)}</button>`:"")+
       (f.folder?`<span class="sep">›</span><span class="crumb-item" title="${c.safe(f.folder)}">${c.safe(pathTail(f.folder))}</span>`:"");
     root.querySelectorAll(".seg [data-metric]").forEach(el=>el.firstElementChild.classList.toggle("on",el.dataset.metric===metric));
     root.querySelectorAll(".lvl [data-level]").forEach(el=>el.firstElementChild.classList.toggle("on",el.dataset.level===level));
-    const pages=level==="files"?Math.ceil((s.result?.count||0)/(s.result?.pageSize||60)):level==="folder"?Math.ceil(data.length/folderCount):1;
-    const page=level==="files"?s.page:level==="folder"?folderPage:0;
-    $("[data-map-page]").textContent=pages>1?`${page+1} / ${pages}`:"";
-    $("[data-map-prev]").disabled=page===0;
-    $("[data-map-next]").disabled=page+1>=pages;
-    $("[data-nonzero]").hidden=metric!=="size" || !data.some(item=>!item.size);
+    $("[data-nonzero]").hidden=searching() || metric!=="size" || !data.some(item=>!item.size);
     $("[data-progress]").dataset.idle=fmt(s.result?.count ?? c.total())+" 项 · Everything";
   }
   function squarify(items,width,height){
@@ -139,19 +138,47 @@ window.themeHost.register("atlas",(root,c)=>{
       element.innerHTML=media&&item.name==="视频"?`<div class="video-label">${heading}${footer}</div>`:heading+list+footer;
       if(media)element.prepend(mosaic(file?[file]:item.samples));
     }
-    if(file)c.bindEntry(element,file);
+    if(file)c.bindEntry(element,file,{singleClick:file.kind==="应用",selectOnFocus:true});
     else if(!nested)element.addEventListener("click",()=>level==="type"?drillType(item):drillFolder(item));
     element.addEventListener("mouseenter",()=>{hovered=item;detail();});
     element.addEventListener("focusin",()=>{hovered=item;detail();});
     return [element, nested?item:null];
   }
+  function resultTile(item){
+    const entry=item.entry,button=document.createElement("button");
+    button.type="button";button.className="map-result";
+    button.innerHTML=`<span class="result-icon">${c.icon(c.iconFor(entry))}</span><span class="h"><span>${c.safe(entry.name)}</span></span><small>${c.safe(entry.kind==="应用"?"应用":c.kindOf(entry))}</small>`;
+    c.bindImage(button.firstElementChild,entry,{natural:true});
+    c.bindEntry(button,entry,{singleClick:entry.kind==="应用",selectOnFocus:true});
+    button.classList.toggle("active",s.selected?.key===entry.key);
+    button.onmouseenter=()=>{hovered=item;detail();};
+    return button;
+  }
   function draw(){
     if(!viewport.clientWidth||!viewport.clientHeight)return;
+    const grid=searching();
+    map.classList.toggle("search-map",grid);
+    if(grid){
+      map.style.width="";map.style.height="";
+      map.style.setProperty("--result-width",Math.round(112*zoom)+"px");
+      const cards=map.children;
+      if(!cards.length || !cards[0].matches(".map-result") || cards.length>data.length ||
+         Array.from(cards).some((card,i)=>card.dataset.item!==data[i].entry.key))map.replaceChildren();
+      if(!data.length)map.innerHTML='<p class="theme-empty">没有符合条件的项目</p>';
+      else for(let i=cards.length;i<data.length;i++)map.append(resultTile(data[i]));
+      controls();c.stripe(root);return;
+    }
     const width=viewport.clientWidth*zoom,height=viewport.clientHeight*zoom;
-    map.style.width=width+"px";map.style.height=height+"px";
+    const entries=data, size=level==="files"?60:folderCount;
+    const bands=Math.max(1,Math.ceil(entries.length/size));
+    map.style.width=width+"px";map.style.height=(height*bands)+"px";
     map.replaceChildren();
-    const entries=level==="folder"?data.slice(folderPage*folderCount,(folderPage+1)*folderCount):data;
-    const rects=squarify(entries,Math.max(1,width-24),Math.max(1,height-24));
+    const rects=[];
+    for(let i=0;i<bands;i++) {
+      for(const rect of squarify(entries.slice(i*size,(i+1)*size),Math.max(1,width-24),Math.max(1,height-24))) {
+        rect.y+=i*height;rects.push(rect);
+      }
+    }
     if(!rects.length){
       map.innerHTML=`<p class="theme-empty">${entries.length?"这些项目没有已知大小，可切换到按数量。":"没有符合条件的项目"}</p>`;
     }
@@ -188,9 +215,13 @@ window.themeHost.register("atlas",(root,c)=>{
       (item?`<div class="acts">
         <button data-selected-action="open_item"><span>${c.icon("external")}打开</span></button>
         <button data-selected-action="locate" ${item.locatable?"":"disabled"}><span>${c.icon("folder")}定位</span></button>
+        ${item.kind==="文件" ? '<button data-owners><span>'+c.icon("grid")+"关联项目</span></button>" : ""}
+        ${item.kind==="文件" && item.locatable ? '<button data-assign-file><span>归入项目</span></button>' : ""}
         <button data-selected-action="copy_path"><span>${c.icon("copy")}复制</span></button></div>`:
-      '<div class="acts"><button data-drill><span>查看项目 ›</span></button></div>');
+      '<div class="acts"><button data-drill><span>展开分布 ›</span></button></div>');
     if(sample)c.bindImage(panel.firstElementChild,sample,{always:true});
+    panel.querySelector("[data-owners]")?.addEventListener("click",()=>window.openProjects(null,item.path));
+    panel.querySelector("[data-assign-file]")?.addEventListener("click",()=>window.projectView.attachFile(root,c,item));
     panel.querySelectorAll("[data-selected-action]").forEach(button=>button.onclick=()=>c.act(button.dataset.selectedAction,item));
     panel.querySelector("[data-drill]")?.addEventListener("click",()=>
       target.folderNode?drillFolder(target,"图片"):level==="type"?drillType(target):drillFolder(target));
@@ -209,7 +240,7 @@ window.themeHost.register("atlas",(root,c)=>{
     if(!s.data?.ready)return;
     const values=c.currentFilter(), key=JSON.stringify([level,values]);
     if(!force&&key===signature){if(level==="files")files();return;}
-    signature=key;
+    signature=key;viewport.scrollTop=0;
     const serial=++version;
     if(level==="files") files();
     const tasks=[level==="files"?Promise.resolve(null):c.api().breakdown(level,values)];
@@ -222,7 +253,7 @@ window.themeHost.register("atlas",(root,c)=>{
       if(records){
         data=records;
         hovered=null;
-        folderPage=0;
+
       }
       overview=summary || records || overview;
       totals();detail();settle();
@@ -257,35 +288,45 @@ window.themeHost.register("atlas",(root,c)=>{
     else if(next==="folder"){f.folder="";c.request();}
     else c.request();
   }
-  function stepPage(delta){
-    if(level==="files"){c.turn(delta);return;}
-    if(level==="folder"){folderPage+=delta;settle();}
-  }
   const resize=new ResizeObserver(settle);resize.observe(viewport);
   root.addEventListener("click",event=>{
-    const hit=event.target.closest("[data-level],[data-metric],[data-map-prev],[data-map-next],[data-legend-node],[data-nonzero]");
+    const hit=event.target.closest("[data-level],[data-metric],[data-legend-node],[data-nonzero]");
     if(!hit)return;
     if(hit.dataset.level)levelTo(hit.dataset.level);
     else if(hit.dataset.metric||hit.hasAttribute("data-nonzero")){
       metric=hit.dataset.metric||"count";totals();settle();
-    }else if(hit.hasAttribute("data-map-prev"))stepPage(-1);
-    else if(hit.hasAttribute("data-map-next"))stepPage(1);
+    }
     else if(hit.hasAttribute("data-legend-node"))drillType(overview[Number(hit.dataset.legendNode)]);
   });
   $("[data-category]").onchange=e=>{const next=f.folder?"files":"folder";f.folder="";prepareLevel(next);c.choose(...e.target.value.split("|"));};
   $("[data-format]").onchange=e=>{s.filters.extension=e.target.value;prepareLevel("files");c.request();};
-  $("[data-order]").onchange=e=>{s.filters.order=e.target.value;prepareLevel("files");c.request();};
+  $("[data-order]").onchange=e=>{
+    ranked=e.target.value==="相关度";f.typeFirst=ranked && Boolean(s.filters.text);
+    s.filters.order=ranked?"最近修改":e.target.value;prepareLevel("files");c.request();
+  };
   const zoomer=$("input[type=range]");
   zoomer.oninput=()=>{zoom=Number(zoomer.value);settle();};
   viewport.addEventListener("wheel",e=>{
-    if(e.shiftKey)return;
+    if(!e.ctrlKey)return;
     e.preventDefault();
     zoom=Math.min(2.5,Math.max(1,Math.round((zoom+(e.deltaY<0?.1:-.1))*10)/10));
     zoomer.value=zoom;settle();
   },{passive:false});
   const input=$("[data-search]");
-  input.value=s.filters.text;input.oninput=()=>{if(level!=="files")prepareLevel("files");c.search(input.value);};
+  input.value=s.filters.text;input.oninput=()=>{
+    if(level!=="files")prepareLevel("files");
+    f.typeFirst=ranked && Boolean(input.value.trim());c.search(input.value);
+  };
   root.addEventListener("keydown",e=>{
+    if(e.defaultPrevented || e.isComposing || e.keyCode===229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)return;
+    if(e.target===input && e.key==="Enter"){
+      e.preventDefault();
+      if(!e.repeat)c.firstSearchMatch(input).then(item=>item && c.act("open_item",item)).catch(c.report);
+      return;
+    }
+    if(e.target===input && e.key==="ArrowDown" && s.querySignature===JSON.stringify(c.currentFilter())){
+      const item=map.querySelector(".map-result");if(item){e.preventDefault();item.focus();}return;
+    }
     if(e.target.matches("input,select")||!["ArrowUp","ArrowDown","ArrowRight","ArrowLeft"].includes(e.key))return;
     e.preventDefault();
     if(level==="files"){c.focusEntry(["ArrowLeft","ArrowUp"].includes(e.key)?-1:1,map);return;}
@@ -304,5 +345,5 @@ window.themeHost.register("atlas",(root,c)=>{
   }
   controls();detail();refresh();
   if(s.data?.ready)c.api().insights().then(value=>{if(root.isConnected){insights=value;hints();}}).catch(c.report);
-  return {event,unmount(){version++;resize.disconnect();cancelAnimationFrame(schedule);}};
+  return {event,streamBox:()=>level==="files" && viewport,extend:files,unmount(){delete f.typeFirst;version++;resize.disconnect();cancelAnimationFrame(schedule);}};
 });

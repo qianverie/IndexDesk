@@ -11,11 +11,17 @@
 .filters .drop{display:grid;gap:7px;position:absolute;z-index:6;right:0;top:35px;width:185px;padding:9px;border:1px solid var(--line);border-radius:10px;background:#fff;box-shadow:0 12px 24px #0002}
 .filters .drop select{border:1px solid var(--line);border-radius:6px;background:#fff;padding:5px;min-width:0}
 .heat p{overflow-wrap:anywhere}
+.heat>div:first-child{min-width:0}
+.quick-match{max-width:100%;display:inline-flex;align-items:center;gap:6px;margin-top:4px;padding:3px 7px;border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink);cursor:pointer}
+.quick-match[hidden]{display:none}
+.quick-match>span,.quick-match svg{width:18px;height:18px;flex:none}
+.quick-match b{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.quick-match kbd{color:var(--mut)}
 .cal{min-width:0}
-.cal i[role=button]{cursor:pointer}
-.cal i:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.cal button{min-width:0;padding:0;border:0;border-radius:2.5px;cursor:pointer}
+.cal button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 .wrap{height:calc(100% - 211px)}
-.river{overflow:auto;scrollbar-width:thin;scrollbar-color:#d1c9bb transparent}
+.river{overflow:auto;}
 .dl .bars{max-width:100%;padding-left:3px}
 .flow{min-height:112px}
 .chip{min-height:62px}

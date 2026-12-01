@@ -37,7 +37,14 @@ user32.SendMessageW.restype = LRESULT
 user32.GetCursorPos.argtypes = (ctypes.POINTER(win.POINT),)
 user32.GetCursorPos.restype = win.BOOL
 
+class StyleChange(ctypes.Structure):
+    _fields_ = [("old",win.DWORD),("new",win.DWORD)]
+
+
 GWL_STYLE = -16
+GWL_EXSTYLE = -20
+WS_EX_NOACTIVATE = 0x08000000
+WM_STYLECHANGING = 0x007C
 WS_CAPTION = 0x00C00000
 RESIZABLE_STYLE = 0x00040000 | 0x00080000 | 0x00010000 | 0x00020000
 WM_NCCALCSIZE = 0x0083
@@ -50,7 +57,21 @@ HIT = {"drag":2,"w":10,"e":11,"n":12,"nw":13,"ne":14,"s":15,"sw":16,"se":17}
 class WindowChrome:
     def __init__(self):
         self.handle = None
+        self.activation_blocked = None
         self.callback = SUBCLASS(self._window_message)
+
+    def guard_activation(self,form,blocked):
+        self.activation_blocked = blocked
+
+        def apply(*_):
+            if self.activation_blocked():
+                self.attach(form)
+                handle = form.Handle.ToInt64()
+                style = user32.GetWindowLongW(handle,GWL_EXSTYLE)
+                user32.SetWindowLongW(handle,GWL_EXSTYLE,style | WS_EX_NOACTIVATE)
+
+        form.HandleCreated += apply
+        apply()
 
     def attach(self, form):
         handle = form.Handle.ToInt64()
@@ -64,6 +85,11 @@ class WindowChrome:
         user32.SetWindowPos(handle,None,0,0,0,0,FRAME_CHANGED)
 
     def _window_message(self, handle, message, wparam, lparam, ident, data):
+        if (message==WM_STYLECHANGING and ctypes.c_int(wparam).value==GWL_EXSTYLE and lparam
+            and self.activation_blocked and self.activation_blocked()):
+            change = ctypes.cast(lparam,ctypes.POINTER(StyleChange)).contents
+            change.new |= WS_EX_NOACTIVATE
+            return 0
         if message == WM_NCCALCSIZE:
             if lparam and user32.IsZoomed(handle):
                 monitor = user32.MonitorFromWindow(handle,2)

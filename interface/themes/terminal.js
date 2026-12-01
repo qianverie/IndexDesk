@@ -16,18 +16,19 @@ window.themeHost.register("terminal",(root,c) => {
     <div class="cols"><div class="col" data-col="0"></div><div class="col" data-col="1"></div>
       <div class="col files" data-col="2"></div><div class="pv" data-col="3"></div></div>
     <div class="status"><span>已标记 <b data-marked>0</b> 项 <span data-mark-size></span></span><span data-current></span>
-      <span class="theme-status" data-progress></span><span class="paging">
-      <button data-action="prev" aria-label="上一页">‹</button><span data-pages></span><button data-action="next" aria-label="下一页">›</button></span></div>
-    <div class="cmd"><span data-prompt>:</span><input data-search aria-label="命令或搜索" placeholder="open · locate · sort · theme · export · refresh"><div class="keys">
+      <span class="theme-status" data-progress></span></div>
+    <div class="cmd"><span data-prompt>:</span><input data-search aria-label="命令或搜索" placeholder="open · locate · project · resume · sort · theme · export · refresh"><div class="keys">
       <span><b>hjkl</b> 移动</span><span><b>/</b> 搜索</span><span><b>space</b> 标记</span><span><b>gg</b> 顶部</span>
       <span><button data-action="export"><b>↧</b> 导出</button></span>
       <span><button data-action="refresh"><b>↻</b> 刷新</button></span><span><button data-command><b>:</b> 命令</button></span><span><button data-help><b>?</b> 帮助</button></span></div></div>`;
-  let mode = "command";
+  let mode = "search", ranked=true;
+  filters.typeFirst=Boolean(state.filters.text);
   const input = $("[data-search]");
+  input.placeholder="输入文件名、路径或应用";input.value=state.filters.text;$("[data-prompt]").textContent="/";
   function edit(type) {
     mode = type;
     $("[data-prompt]").textContent = type === "search" ? "/" : ":";
-    input.placeholder = type === "search" ? "输入文件名、路径或应用" : "open · locate · sort · theme · export · refresh";
+    input.placeholder = type === "search" ? "输入文件名、路径或应用" : "open · locate · project · resume · sort · theme · export · refresh";
     input.value = type === "search" ? state.filters.text : "";
     input.focus();
     input.select();
@@ -57,7 +58,7 @@ window.themeHost.register("terminal",(root,c) => {
     $("[data-total]").textContent = count(c.total());
     $("[data-format-select]").innerHTML = c.form(c.formatChoices());
     $("[data-format-select]").value = state.filters.extension;
-    c.opts(root,"[data-order]",order,state.filters.order);
+    c.opts(root,"[data-order]",state.filters.text?{"相关度":"相关度",...order}:order,ranked&&state.filters.text?"相关度":state.filters.order);
   }
   function groups() {
     const box = $("[data-col='1']");
@@ -80,14 +81,21 @@ window.themeHost.register("terminal",(root,c) => {
       if (root.isConnected && serial===epoch) { sub=data; groups(); c.stripe(root); }
     }).catch(c.report);
   }
-  function records() {
+  function records(batch, backwards=false) {
     const box = $("[data-col='2']");
     const header = `<div class="r hd"><span></span><span>NAME</span><span class="s">SIZE</span><span>MTIME</span></div>`;
-    const items = state.items || [];
-    box.innerHTML = header + items.map(item =>
+    const items = batch || state.items || [];
+    if (!batch) {box.scrollTop=0; box.innerHTML=header;}
+    const rows=document.createElement("div");
+    rows.innerHTML=items.map(item =>
       `<div class="r"><span class="k">›</span><span class="n">${c.safe(item.name)}</span>
       <span class="s">${c.safe(item.sizeText || "—")}</span><span>${c.safe(item.dateText?.slice(5,10) || "—")}</span></div>`).join("");
-    box.querySelectorAll(".r:not(.hd)").forEach((element,i)=>c.bindEntry(element,items[i]));
+    rows.querySelectorAll(".r").forEach((element,i)=>{
+      const entry=items[i];
+      c.bindEntry(element,entry,{singleClick:entry.kind==="应用",selectOnFocus:true});
+      if(entry.kind==="应用")c.bindImage(element.firstElementChild,entry,{natural:true});
+    });
+    if (backwards) box.firstElementChild.after(...rows.children); else box.append(...rows.children);
     if (!items.length) box.insertAdjacentHTML("beforeend",`<p class="theme-empty">${state.data?.ready?"没有匹配项":"正在加载索引…"}</p>`);
     if (pendingJump && items.length) {
       const last = pendingJump === "last";
@@ -116,7 +124,8 @@ window.themeHost.register("terminal",(root,c) => {
       ${item.dateText?`<dt>mtime</dt><dd>${c.safe(item.dateText)}</dd>`:""}
       <dt>type</dt><dd>${c.safe(item.category)}</dd></dl><div class="ascii">
       <button data-action="open">[o]打开</button> <button data-action="locate" ${item.locatable?"":"disabled"}>[l]定位</button>
-      <button data-batch-copy>[y]复制路径</button> <button data-mark>[space]标记</button></div>` : '<div class="ascii">选择文件查看预览</div>';
+      ${item.kind==="文件" && item.locatable?'<button data-assign-file>归入项目</button> ':""}<button data-batch-copy>[y]复制路径</button> <button data-mark>[space]标记</button></div>` : '<div class="ascii">选择文件查看预览</div>';
+    preview.querySelector("[data-assign-file]")?.addEventListener("click",()=>window.projectView.attachFile(root,c,item));
     if (item) c.bindImage(preview.querySelector(".img"),item,{always:true});
     root.querySelectorAll(".cols [data-col]").forEach(col=>col.classList.toggle("term-active",Number(col.dataset.col)===active));
   }
@@ -143,6 +152,7 @@ window.themeHost.register("terminal",(root,c) => {
       <div><b>h j k l / 方向键</b> 移动 · <b>Enter / o</b> 打开 · <b>文件栏 l</b> 定位</div>
       <div><b>y</b> 复制路径 · <b>Space</b> 标记 · <b>/</b> 搜索 · <b>gg / G</b> 首项或末项</div>
       <div><b>:</b> 命令 · <b>:sort name|size|mtime</b> 排序 · <b>:theme id</b> 主题</div>
+      <div><b>:project 素材名</b> 查找关联项目 · <b>:resume</b> 继续上次项目</div>
       <div><b>:open :locate :export :refresh</b> 文件操作 · <b>Ctrl+1…5</b> 选择主题</div>`);
   }
   function move(delta) {
@@ -169,9 +179,16 @@ window.themeHost.register("terminal",(root,c) => {
     const [word,...rest]=input.value.trim().replace(/^:/,"").split(/\s+/);
     const arg=rest.join(" ");
     if (word==="open" || word==="locate" || word==="refresh") c.buttons(word);
-    else if (word==="export") exportItems();
+    else if (word==="project") window.openProjects(null,arg || state.filters.text);
+    else if (word==="resume") {
+      window.projectView.lastVisit().then(project => {
+        if (!root.isConnected) return;
+        if (project) window.openProjects(project);
+        else c.notify("还没有访问过的项目");
+      }).catch(c.report);
+    } else if (word==="export") exportItems();
     else if (word==="sort" && {name:1,size:1,mtime:1}[arg]) {
-      state.filters.order={name:"名称 A–Z",size:"从大到小",mtime:"最近修改"}[arg]; c.request();
+      ranked=false;filters.typeFirst=false;state.filters.order={name:"名称 A–Z",size:"从大到小",mtime:"最近修改"}[arg]; c.request();
     } else if (word==="theme") {
       if (!arg) c.buttons("theme"); else window.themeHost.switchTo(arg);
     } else if (word) c.notify("无法识别命令 :"+word,true);
@@ -190,7 +207,7 @@ window.themeHost.register("terminal",(root,c) => {
       state.filters.extension=state.filters.extension===target.dataset.format?"":target.dataset.format; c.request();
     } else if (target.matches("[data-mode]")) {
       if(target.dataset.mode==="search") edit("search");
-      else if(target.dataset.mode==="apps") c.choose("应用");
+      else if(target.dataset.mode==="apps"){filters.folder="";expandedFolders=false;c.choose("应用");}
       else if(target.dataset.mode==="stats") c.dialog("文件库统计",`<div>${count(c.total())} 个已索引项目</div>`);
       else {filters.folder=""; c.choose();}
     } else if(target.matches("[data-help]")) help();
@@ -204,12 +221,21 @@ window.themeHost.register("terminal",(root,c) => {
     if(event.target.closest("[data-action=export]")) { event.stopImmediatePropagation(); exportItems(); }
   },true);
   $("[data-format-select]").addEventListener("change",event=>{state.filters.extension=event.target.value;c.request();});
-  $("[data-order]").addEventListener("change",event=>{state.filters.order=event.target.value;c.request();});
-  input.addEventListener("input",()=>{if(mode==="search") c.search(input.value);});
+  $("[data-order]").addEventListener("change",event=>{
+    ranked=event.target.value==="相关度";filters.typeFirst=ranked && Boolean(state.filters.text);
+    state.filters.order=ranked?"最近修改":event.target.value;c.request();
+  });
+  input.addEventListener("input",()=>{if(mode==="search"){filters.typeFirst=ranked && Boolean(input.value.trim());c.search(input.value);}});
   root.addEventListener("keydown",event=>{
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.ctrlKey || event.altKey || event.metaKey) return;
     if (event.target===input) {
-      if (event.key==="Enter") {event.preventDefault(); if(mode==="command")command(); else input.blur();}
+      if (event.key==="Enter") {
+        event.preventDefault();if(event.repeat || event.shiftKey)return;
+        if(mode==="command")command();else c.firstSearchMatch(input).then(item=>item && c.act("open_item",item)).catch(c.report);
+      }else if(event.key==="ArrowDown" && mode==="search" && state.querySignature===JSON.stringify(c.currentFilter())){
+        const first=$(".files [data-item]");if(first){event.preventDefault();active=2;first.focus();}
+      }
       else if (event.key==="Escape") input.blur();
       return;
     }
@@ -227,7 +253,7 @@ window.themeHost.register("terminal",(root,c) => {
       " ":mark, "/":()=>edit("search"), ":":()=>edit("command"), "?":help, G:()=>jump(true),
       g:()=>{const now=performance.now(); if(now-previousKey<650) {jump(false);previousKey=0;}else previousKey=now;},
     };
-    if (actions[key]) {event.preventDefault();event.stopImmediatePropagation();actions[key]();}
+    if (actions[key]) {event.preventDefault();event.stopImmediatePropagation();if(key!=="Enter" || !event.repeat)actions[key]();}
   },true);
   function event(name) {
     if(name==="selection") {details();return;}
@@ -237,5 +263,5 @@ window.themeHost.register("terminal",(root,c) => {
   navigation();
   records();
   loadGroups();
-  return {event,copy,unmount(){clearInterval(interval);epoch++;}};
+  return {event,streamBox:()=>$("[data-col='2']"),extend:records,copy,focusSearch:()=>edit("search"),unmount(){delete filters.typeFirst;clearInterval(interval);epoch++;}};
 });

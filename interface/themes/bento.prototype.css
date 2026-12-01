@@ -24,9 +24,6 @@ svg{width:16px;height:16px;flex:none;stroke-width:2.2}
 .hi{font:900 34px/1.05 "Microsoft YaHei UI";letter-spacing:-.01em}.hi small{display:block;font-size:13px;font-weight:600;margin-top:6px}
 .recent{grid-area:1/6/4/10;padding-bottom:12px}
 .rc{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:10px;flex:1;min-height:0}
-.rc div{border:2px solid var(--ink);border-radius:12px;background:#ddd center/cover;position:relative}
-.rc div span{position:absolute;left:8px;bottom:8px;background:#fff;border:2px solid var(--ink);border-radius:7px;padding:2px 7px;font-size:11px;font-weight:800;max-width:calc(100% - 16px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.rc div:first-child{grid-row:1/3}
 .disk{grid-area:1/10/3/13;background:var(--b)}
 .disk .v{font:900 40px/1 "Bahnschrift"}.disk .v small{font-size:15px}
 .bar{display:flex;height:22px;border:2.5px solid var(--ink);border-radius:8px;overflow:hidden;margin:12px 0 10px}.bar i{border-right:2px solid var(--ink)}.bar i:last-child{border:0}

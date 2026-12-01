@@ -1,0 +1,233 @@
+"""Read-only discovery and explanations for the organizer's inboxes."""
+from collections import defaultdict
+from contextlib import closing
+from datetime import datetime
+import hashlib
+import json
+import ntpath
+import os
+from pathlib import Path
+import re
+import time
+import unicodedata
+
+from library import FILE_TYPES, shell_folder
+from organizer_fs import full_digest, physical, safe_directory, sample, stamp
+
+BLOCKED = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "appdata", "programdata",
+           "program files", "program files (x86)", "windows", "windowsapps", "$recycle.bin",
+           "system volume information", "steamapps", "wegameapps", "__pycache__"}
+MARKERS = (".git", ".hg", "package.json", "pyproject.toml", "Cargo.toml", "project.godot",
+           "venv", ".venv", "pyvenv.cfg", "App/AppInfo/appinfo.ini", "PortableApps.comLauncher.ini")
+PROJECT_EXT = {"blend","psd","psb","aep","prproj","rpp","kra","kdenlive","sln","uproject","gltf","obj","fbx","ai","fig"}
+VERSION = re.compile(r"(?:[\s_.-]+(?:v(?:er)?[._-]?\d+(?:\.\d+)*|final\d*|最终版?\d*|副本\d*)|[\s_-]*[（(]\d+[）)])+$", re.I)
+INSTALLER = re.compile(r"(?:setup|install(?:er)?|安装包|安装程序)", re.I)
+SAFE_NAME = re.compile(r'^[^<>:"/\\|?*\x00-\x1f]{1,96}$')
+
+
+def defaults():
+    return {"inboxes":[str(shell_folder("Desktop", Path.home()/"Desktop")),
+                       str(shell_folder("{374DE290-123F-4565-9164-39C4925E467B}", Path.home()/"Downloads"))],
+            "archive":str(shell_folder("Personal", Path.home()/"Documents")/"IndexDesk 归档"),
+            "days":7, "exclude":[], "excludeExtensions":[], "mapping":{}}
+
+
+def local_path(value):
+    if not isinstance(value,str) or not re.match(r"^[a-zA-Z]:[\\/]", value) or "\0" in value:
+        raise ValueError("请选择本机磁盘上的绝对目录")
+    path = Path(os.path.normpath(value))
+    if path == Path(path.anchor) or any(":" in x or x.endswith((" ", ".")) for x in path.parts[1:]):
+        raise ValueError("请选择具体的本机目录")
+    return path
+
+
+def protected_directory(path):
+    return any(s.casefold() in BLOCKED or s.lower().startswith(".indexdesk-") for s in path.parts) or any(
+        physical(p / marker).exists() for p in (path,*path.parents) for marker in MARKERS)
+
+
+def validate(config):
+    if not isinstance(config,dict) or not isinstance(config.get("inboxes"),list) or not 1 <= len(config["inboxes"]) <= 32:
+        raise ValueError("请指定 1 至 32 个收件箱目录")
+    out = defaults()
+    inboxes = list(dict.fromkeys(local_path(p) for p in config["inboxes"]))
+    archive = local_path(config["archive"])
+    if any(protected_directory(p) for p in [*inboxes, archive]):
+        raise ValueError("不能选择系统、软件或工程目录")
+    if any(archive == root or archive.is_relative_to(root) or root.is_relative_to(archive) for root in inboxes):
+        raise ValueError("归档目录和收件箱不能互相包含")
+    for path in (*inboxes,archive):
+        safe_directory(path)
+    days = config.get("days",7)
+    if type(days) is not int or not 0 <= days <= 3650:
+        raise ValueError("等待天数应在 0 到 3650 之间")
+    exclude = config.get("exclude",[])
+    extensions = config.get("excludeExtensions",[])
+    mapping = config.get("mapping",{})
+    if not isinstance(exclude,list) or not isinstance(extensions,list) or not isinstance(mapping,dict):
+        raise ValueError("排除目录、扩展名或分类映射格式错误")
+    if any(not isinstance(s,str) or not re.fullmatch(r"\.?[\w-]{1,32}",s) for s in extensions):
+        raise ValueError("排除后缀格式错误")
+    for kind,name in mapping.items():
+        if kind not in set(FILE_TYPES.values())|{"安装包"} or not isinstance(name,str) or not SAFE_NAME.fullmatch(name) or name.endswith((" ",".")) or Path(name).is_reserved() or name.casefold() in BLOCKED:
+            raise ValueError("归档分类只能映射到普通目录名称")
+    out.update(inboxes=list(map(str,inboxes)), archive=str(archive), days=days, exclude=[str(local_path(p)) for p in exclude],
+               excludeExtensions=sorted({s.lower().lstrip(".") for s in extensions}), mapping=mapping)
+    return out
+
+
+def key(*parts):
+    return hashlib.sha256(json.dumps(parts,ensure_ascii=True,sort_keys=True).encode()).hexdigest()
+
+
+def kind_of(path):
+    ext = path.suffix.lower()[1:]
+    if ext in PROJECT_EXT:
+        return ""
+    if ext in {"msi","msix","msixbundle"} or ext=="exe" and INSTALLER.search(path.stem):
+        return "安装包"
+    return FILE_TYPES.get(ext,"")
+
+
+def locations(source, root):
+    if source:
+        try:
+            indexed = source.inbox_files(root)
+            # A fresh download can precede the index notification. Enumerate only these direct children.
+            with os.scandir(physical(root)) as entries:
+                local = {root/e.name for e in entries if e.is_file(follow_symlinks=False)}
+            return sorted(local, key=str), "Everything" if set(indexed)==local else "Everything + 本机核对"
+        except (OSError, ValueError, RuntimeError, TimeoutError):
+            pass
+    with os.scandir(physical(root)) as entries:
+        return [root/e.name for e in entries if e.is_file(follow_symlinks=False)], "本机目录"
+
+
+def moment(value):
+    try:
+        return datetime.fromisoformat(value.replace("Z","+00:00")).timestamp()
+    except (ValueError,TypeError,AttributeError,OverflowError):
+        return 0
+
+
+def relations(projects, paths):
+    owners, hints = {}, defaultdict(list)
+    if projects is None:
+        return owners,hints,[],set()
+    active = list(projects.list())
+    eligible = [p for p in active if moment(p["modified"]) >= time.time()-14*86400]
+    excluded = set()
+    with closing(projects.connect()) as db:
+        for start in range(0,len(paths),350):
+            segment = [ntpath.normcase(str(p)) for p in paths[start:start+350]]
+            owners.update(projects.owners_for_files(segment))
+            args = ",".join("?" for _ in segment)
+            for row in db.execute(f"""SELECT m.key,m.project_id,m.role,m.evidence,d.value,p.title
+                FROM member m JOIN visible_project p ON p.id=m.project_id
+                LEFT JOIN decision d ON d.project_id=m.project_id AND d.key=m.key
+                WHERE m.key IN ({args}) AND m.present=1""",segment):
+                if row["value"]=="excluded":
+                    excluded.add((row["key"],row["project_id"]))
+                elif row["role"] in {"ocr","metadata","visual","copy","folder"}:
+                    hints[row["key"]].append((row["project_id"],row["title"],row["evidence"] or "工程素材关联"))
+    return owners,hints,eligible,excluded
+
+
+def project_roots(projects, directories):
+    dirs={str(p) for p in directories}
+    if not projects or not dirs:return set()
+    with closing(projects.connect()) as db:
+        return {Path(row[0]) for row in db.execute("SELECT DISTINCT anchor FROM project WHERE anchor COLLATE NOCASE IN ("+
+                ",".join("?" for _ in dirs)+")",tuple(dirs))}
+
+
+def suggestions(files, projects, config, duplicates):
+    paths = list(files)
+    owners,hints,active,excluded = relations(projects,paths)
+    roots=project_roots(projects,{parent for root in {p.parent for p in paths} for parent in (root,*root.parents)})
+    pending, groups, guarded, waiting = {}, {}, 0, 0
+    def add(action, title, dest, p, reason, **extra):
+        row = {"path":str(p),"sig":files[p],"name":p.name,"size":files[p][2],"reason":reason,
+               "action":action,"dest":str(dest),**extra}
+        row["id"] = key(row)
+        group = groups.setdefault(key(action,title,str(p.parent),str(dest)),
+                                  {"title":title,"action":action,"source":str(p.parent),"dest":str(dest),"items":[]})
+        group["items"].append(row)
+
+    for p in paths:
+        folded = ntpath.normcase(str(p))
+        if folded in owners:
+            guarded += 1
+            continue
+        choices = hints.get(folded,[])
+        if not choices:
+            stem = unicodedata.normalize("NFKC",p.stem).casefold()
+            for project in active:
+                name = project["title"].casefold()
+                if len(name)>=3 and name in stem:
+                    choices.append((project["id"],project["title"],"文件名含项目名称"))
+            if not choices and kind_of(p) in {"图片","视频","音频"}:
+                nearby=[q for q in active if abs(moment(q["modified"])-files[p][3]/1e9)<1800]
+                if len(nearby)==1:
+                    q=nearby[0]
+                    choices=[(q["id"],q["title"],"与项目在半小时内修改，归属待确认")]
+        choices = list({pid:(pid,title,reason) for pid,title,reason in choices if (folded,pid) not in excluded}.values())
+        if choices:
+            for pid,title,reason in choices:
+                add("link","关联到 "+title,title,p,reason,project=pid)
+        elif any(parent in roots for parent in p.parents):
+            guarded+=1
+        elif files[p][3]/1e9 <= time.time()-config["days"]*86400 and not any(k==folded for k,_ in excluded):
+            pending[p]=files[p]
+        elif any(k==folded for k,_ in excluded):
+            guarded+=1
+        else:
+            waiting+=1
+
+    if duplicates:
+        sizes=defaultdict(list)
+        for p,sig in pending.items():
+            if sig[2]>0:sizes[sig[2]].append(p)
+        for equal_size in sizes.values():
+            if len(equal_size)<2:continue
+            samples=defaultdict(list)
+            for p in equal_size:
+                try:samples[sample(p)].append(p)
+                except OSError:continue
+            for candidates in samples.values():
+                if len(candidates)<2:continue
+                digests=defaultdict(list)
+                for p in candidates:
+                    try:digests[full_digest(p)].append(p)
+                    except (ValueError,OSError):continue
+                for digest,identical in digests.items():
+                    if len(identical)<2:continue
+                    keep,*copies=sorted(identical,key=lambda p:(-files[p][3],str(p).casefold()))
+                    for p in copies:
+                        add("duplicate","复核相同副本",keep,p,"完整内容和附加数据流一致；保留 "+str(keep),
+                            keeper=str(keep),keeperSig=files[keep],digest=digest)
+                    for p in identical:pending.pop(p,None)
+
+    versions=defaultdict(list)
+    for p in pending:
+        base=VERSION.sub("",p.stem).strip().casefold()
+        if base:versions[p.parent,base,p.suffix.lower()].append(p)
+    for cluster in versions.values():
+        if len(cluster)<3 or not any(VERSION.search(p.stem) for p in cluster):continue
+        keep,*older=sorted(cluster,key=lambda p:(-files[p][3],str(p).casefold()))
+        for p in older:
+            add("version","对照「"+VERSION.sub("",keep.stem)+"」的版本",p.parent/"_archive",p,
+                "文件名相似；按修改时间保留 "+keep.name+"。请核对内容",keeper=str(keep),keeperSig=files[keep])
+        for p in cluster:pending.pop(p,None)
+    for p,sig in pending.items():
+        category=kind_of(p)
+        month=datetime.fromtimestamp(sig[3]/1e9).strftime("%Y-%m")
+        dest=Path(config["archive"])/config["mapping"].get(category,category)/month
+        add("archive",category+" · "+month,dest,p,"已超过整理等待期，未找到已知项目归属")
+    ordered=[]
+    for group in groups.values():
+        group["items"].sort(key=lambda row:row["path"].casefold())
+        group["id"]=key([row["id"] for row in group["items"]])
+        ordered.append(group)
+    ordered.sort(key=lambda g:({"link":0,"duplicate":1,"version":2,"archive":3}[g["action"]],g["title"],g["source"]))
+    return ordered,active,guarded,waiting

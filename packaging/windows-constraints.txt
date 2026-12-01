@@ -1,0 +1,14 @@
+bottle==0.13.5
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+clr-loader==0.3.1
+idna==3.20
+mdurl==0.1.2
+proxy_tools==0.1.0
+pycparser==3.12
+pythonnet==3.2.1
+requests==2.34.2
+typing-extensions==4.16.0
+urllib3==2.8.0
+webencodings==0.5.1

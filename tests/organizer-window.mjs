@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import {mkdtemp,mkdir,writeFile,readFile,readdir,rm} from "node:fs/promises";
+import {join} from "node:path";
+import {homedir} from "node:os";
+
+export async function audit({run,until,click,send,theme}){
+  const base=await mkdtemp(join(homedir(),"Documents","IndexDesk-UI-"));
+  const inbox=join(base,"收件箱"),archive=join(base,"归档");
+  const find=async(label,area=".org-main")=>run((label,area)=>{
+    const r=document.querySelector("#alternate-theme").shadowRoot;
+    const b=[...r.querySelectorAll(area+" button")].find(b=>b.textContent===label&&!b.disabled&&b.getClientRects().length);
+    if(!b)throw Error("Unavailable action "+label);b.click();
+  },label,area);
+  try{
+    await mkdir(inbox);await writeFile(join(inbox,"甲.txt"),"A");await writeFile(join(inbox,"乙.txt"),"B");
+    await until(()=>!!document.querySelector("#alternate-theme").shadowRoot.querySelector("[data-organizer]:not([hidden])"));
+    await find("整理规则");
+    try{await until(()=>!!document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-drawer[open] textarea"));}
+    catch(error){throw Error(await run(()=>{const r=document.querySelector("#alternate-theme").shadowRoot;return [r.querySelector(".org-status")?.textContent,r.querySelector(".org-message")?.textContent,typeof structuredClone].join(" | ");}),{cause:error});}
+    await run((inbox,archive)=>{
+      const fields=document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-form");
+      fields.querySelector("textarea").value=inbox;fields.querySelector("input").value=archive;fields.querySelector("input[type=number]").value=0;
+    },inbox,archive);
+    await find("保存规则",".org-drawer");
+    await until(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-card")?.textContent.includes("文档"));
+    await find("查看并选择",".org-card");
+    await until(()=>document.querySelector("#alternate-theme").shadowRoot.querySelectorAll(".org-file").length===2);
+    await click(".org-file input");await find("归档所选文件",".org-drawer");
+    await until(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-drawer .org-body")?.innerText.includes("1 项已处理"));
+    assert.equal((await readdir(inbox)).length,1);
+    await find("完成",".org-drawer");
+    await run(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector("[data-org-scan]").focus());
+    await send("Input.dispatchKeyEvent",{type:"rawKeyDown",key:"z",code:"KeyZ",windowsVirtualKeyCode:90,modifiers:2});
+    await send("Input.dispatchKeyEvent",{type:"keyUp",key:"z",code:"KeyZ",windowsVirtualKeyCode:90,modifiers:2});
+    await until(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-drawer[open] h2")?.textContent.includes("撤销"));
+    await find("确认撤销",".org-drawer");
+    await until(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-drawer .org-body")?.innerText.includes("1 项已撤销"));
+    assert.equal(await readFile(join(inbox,"甲.txt"),"utf8"),"A");
+    assert.equal(await readFile(join(inbox,"乙.txt"),"utf8"),"B");await find("完成",".org-drawer");
+    await find("暂不处理",".org-card");
+    await until(()=>!document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-card"));
+    await find("恢复暂缓提案");
+    await until(()=>!!document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-card"));
+    await find("文件库概览");
+    await until(()=>!document.querySelector("#alternate-theme").shadowRoot.querySelector("[data-home]").hidden);
+    await click("[data-organizer-entry]");
+    await until(()=>!document.querySelector("#alternate-theme").shadowRoot.querySelector("[data-organizer]").hidden);
+    await theme("timeline");
+    await click('[data-action="settings"]');
+    await click("#open-organizer",false);
+    await until(()=>window.themeHost.active==="bento" && !document.querySelector("#alternate-theme").shadowRoot.querySelector("[data-organizer]").hidden);
+    await until(()=>!!document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-card"));
+    if(process.env.INDEXDESK_ORG_CAPTURE){
+      const result=await send("Page.captureScreenshot",{format:"png",fromSurface:true});
+      await writeFile(process.env.INDEXDESK_ORG_CAPTURE,Buffer.from(result.data,"base64"));
+    }
+    console.log("PASS organizer home, settings, real proposals, subset move, Ctrl+Z restore, dismiss, restore and dashboard navigation");
+  }finally{
+    if(base.startsWith(join(homedir(),"Documents","IndexDesk-UI-")))await rm(base,{recursive:true,force:true});
+  }
+}

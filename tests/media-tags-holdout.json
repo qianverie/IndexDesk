@@ -1,0 +1,11 @@
+{
+  "projects": ["North & Glass", "海岸测绘", "星轨回声", "星轨回声"],
+  "suggested": {
+    "IMG_301.png": ["North & Glass"],
+    "IMG_302.png": ["海岸测绘"],
+    "VID_303.mp4": ["North & Glass", "海岸测绘"],
+    "REC_304.wav": ["海岸测绘"]
+  },
+  "unassigned": ["IMG_305.png", "IMG_306.png", "IMG_307.png", "IMG_308.png", "IMG_309.png"],
+  "manualOnly": "IMG_309.png"
+}

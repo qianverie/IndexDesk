@@ -1,6 +1,7 @@
 "use strict";
 
 const paths = {
+  bluetooth: '<path d="m6 7 12 10-6 5V2l6 5L6 17"/>',
   brand: '<rect x="3" y="4" width="7.5" height="6.5" rx="1.25"/><rect x="13.5" y="4" width="7.5" height="6.5" rx="1.25"/><rect x="3" y="13.5" width="7.5" height="6.5" rx="1.25"/><path d="M14 16.5h7m-3.5-3.5v7"/>',
   grid: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1.1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1.1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1.1"/><rect x="14" y="14" width="6.5" height="6.5" rx="1.1"/>',
   files: '<rect x="8" y="5" width="12" height="15" rx="2"/><path d="M5 16H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h12m-4 8h4m-4 4h4"/>',
@@ -25,6 +26,7 @@ const paths = {
   filter: '<path d="M4 6h16l-6 7v4l-4 2v-6z"/>',
   sort: '<path d="M8 5v14m-3-3 3 3 3-3m3-9h6m-6 5h4m-4 5h2"/>',
   settings: '<path d="M4 7h16M4 12h16M4 17h16"/><circle cx="8" cy="7" r="2" fill="var(--surface)"/><circle cx="16" cy="12" r="2" fill="var(--surface)"/><circle cx="10" cy="17" r="2" fill="var(--surface)"/>',
+  appearance: '<path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',
   refresh: '<path d="M20 10a8 8 0 0 0-14-3L4 9m0-5v5h5m-5 5a8 8 0 0 0 14 3l2-2m0 5v-5h-5"/>',
   download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/>',
   external: '<path d="M12 5h7v7m0-7-9 9m7 0v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h4"/>',
@@ -63,7 +65,8 @@ const state = {
 };
 const queued = new Map();
 const cards = new Map();
-let observer, pendingPreview = false, previewTimer, searchTimer, toastTimer, jobTimer;
+let observer, pendingPreview = false, previewTimer, toastTimer, jobTimer;
+let classicRanked=true;
 const bodyScroll = id("body-scroll");
 const resultsGrid = id("results-grid");
 const api = () => window.pywebview.api;
@@ -77,7 +80,9 @@ document.querySelectorAll("[data-icon]").forEach(element => picture(element, ele
 picture(id("crumb-icon"), "folder");
 
 function currentFilter() {
-  return { ...state.filters, kind: state.view.kind, category: state.view.category, ...window.themeHost?.filters };
+  const filters={ ...state.filters, kind: state.view.kind, category: state.view.category, ...window.themeHost?.filters };
+  if(window.themeHost?.active==="classic")filters.typeFirst=classicRanked && Boolean(state.filters.text);
+  return filters;
 }
 
 function notify(text, error = false) {
@@ -119,7 +124,9 @@ function renderNav() {
       name: group.name, category: group.name, kind, icon: typeStyle[group.name]?.[0] || "files",
     }, group.count)));
   }
-  id("app-category").replaceChildren(...groups.filter(group => group.kind === "应用").map(group => new Option(group.name, group.name)));
+  const category=id("app-category"), draft=id("category-dialog").open && category.value;
+  category.replaceChildren(...groups.filter(group => group.kind === "应用").map(group => new Option(group.name, group.name)));
+  if(draft)category.value=draft;
   updateActiveNav();
 }
 
@@ -141,16 +148,19 @@ function updateFormats() {
   id("format").value = state.filters.extension;
 }
 
-function chooseView(view) {
-  if (state.view.name === view.name) return;
-  state.view = view;
-  state.filters.extension = "";
-  state.page = 0;
+function displayView(view) {
   id("view-name").textContent = view.name;
   id("crumb").textContent = view.category ? view.kind + "分类" : "资料库";
   id("search").placeholder = view.category ? "在" + view.category + "中搜索" : "搜索文件名、路径或应用";
   updateFormats();
   updateActiveNav();
+}
+function chooseView(view) {
+  if (state.view.name === view.name) return;
+  state.view = view;
+  state.filters.extension = "";
+  state.page = 0;
+  displayView(view);
   loadPage();
 }
 
@@ -168,41 +178,81 @@ async function loadSummary() {
   window.themeHost?.event("summary");
 }
 
-async function loadPage() {
+async function loadPage(throughPage, keepPosition=false, returnTo=null) {
   const generation = ++state.generation;
   const start = performance.now();
+  const classicFocus=keepPosition && resultsGrid.contains(document.activeElement) ? document.activeElement : null;
   window.themeHost?.event("loading");
   resultsGrid.setAttribute("aria-busy", "true");
   resultsGrid.inert = true;
   id("export").disabled = true;
-  id("previous").disabled = true;
-  id("next").disabled = true;
   try {
     const filters = currentFilter();
     const signature = JSON.stringify(filters);
-    const data = await api().page(filters, state.page);
+    const host=window.themeHost;
+    const preserve=keepPosition && state.querySignature===signature;
+    const data = await api().page(filters, preserve ? (host.streamFirst ?? state.page) : state.page);
     if (generation !== state.generation) return;
+    let lastPage=data.page;
+    const items=[...data.items];
+    while(lastPage<throughPage && (lastPage+1)*data.pageSize<data.count){
+      const more=await api().page(filters,lastPage+1);
+      if(generation!==state.generation)return;
+      if(more.page!==lastPage+1 || more.count!==data.count || !more.items.length)break;
+      items.push(...more.items);
+      lastPage=more.page;
+    }
+    const box=(preserve && host.resultScrollBox()) || null;
+    const remembered=box && returnTo?.box===box && returnTo.signature===signature ? returnTo : null;
+    const top=remembered?.scroll ?? box?.scrollTop ?? 0;
+    const rect=box?.getBoundingClientRect();
+    const cardSelector="[data-item],[data-key]";
+    const anchor=top && rect ? Array.from(box.querySelectorAll(cardSelector)).find(el=>el.getBoundingClientRect().bottom>rect.top) : null;
+    const keySelector=el=>el && (el.dataset.item ? '[data-item="'+CSS.escape(el.dataset.item)+'"]' :
+      el.dataset.key ? '[data-key="'+CSS.escape(el.dataset.key)+'"]' : null);
+    const anchorSelector=keySelector(anchor), anchorTop=anchor?.getBoundingClientRect().top;
+    const activeElement=box?.getRootNode().activeElement;
+    const focused=activeElement===document.body && classicFocus ? classicFocus : activeElement;
+    const toolbarAction=remembered?remembered.action:focused?.closest("[data-selection]") && focused.dataset.resultAction;
+    const focusedItem=focused && box.contains(focused)?focused.closest(cardSelector):
+      toolbarAction && box.querySelector('[data-item="'+CSS.escape(state.selected?.key || "")+'"]');
+    const focusedCard=remembered?'[data-item="'+CSS.escape(remembered.key)+'"]':keySelector(focusedItem);
+    const focusIndex=remembered?remembered.index:focusedCard?state.items.findIndex(i=>i.key===(focusedItem.dataset.item || focusedItem.dataset.key)):-1;
+    const selectedWasListed=preserve && state.selected && state.items.some(i=>i.key===state.selected.key);
+    const pageChanged = state.result?.page !== data.page;
+    const animateResult = pageChanged || state.querySignature !== signature;
     state.result = data;
     state.elapsed = Math.round(performance.now() - start);
     state.page = data.page;
-    state.items = data.items;
-    if (state.querySignature !== signature && state.selected && !data.items.some(item => item.key === state.selected.key)) {
+    state.items = items;
+    if ((pageChanged || state.querySignature !== signature || selectedWasListed) && state.selected && !items.some(item => item.key === state.selected.key)) {
       selectItem(null);
     }
     state.querySignature = signature;
+    if(selectedWasListed && state.selected)state.selected=items.find(i=>i.key===state.selected.key) || null;
     if (window.themeHost?.active === "classic") renderGrid();
     else window.themeHost?.event("page");
-    const pages = Math.max(1, Math.ceil(data.count / data.pageSize));
-    const first = data.page * data.pageSize + 1;
-    const last = Math.min(data.count, first + data.pageSize - 1);
-    id("view-total").textContent = state.data?.ready ? number.format(data.count) + " 个项目" : "正在准备本机目录";
-    id("grid-title").textContent = data.count ? "第 " + number.format(first) + "–" + number.format(last) + " 项" : "0 项";
-    id("page-label").textContent = data.count ? number.format(data.page + 1) + " / " + number.format(pages) : "–";
-    id("previous").disabled = data.page === 0;
-    id("next").disabled = data.page + 1 >= pages;
+    resultsGrid.inert = false;
+    if(box && box.isConnected){
+      const same=anchorSelector && box.querySelector(anchorSelector);
+      if(same&&!remembered)box.scrollTop+=same.getBoundingClientRect().top-anchorTop;
+      else box.scrollTop=top;
+      if(focusedCard){
+        const sameCard=box.querySelector(focusedCard);
+        const adjacent=items[Math.min(focusIndex,items.length-1)];
+        const card=sameCard || (adjacent && box.querySelector('[data-item="'+CSS.escape(adjacent.key)+'"],[data-key="'+CSS.escape(adjacent.key)+'"]'));
+        const root=box.getRootNode();
+        const action=sameCard && toolbarAction && root.querySelector('[data-selection]:not([hidden]) [data-result-action="'+CSS.escape(toolbarAction)+'"]');
+        const target=action || (focused?.hasAttribute("data-pin") && card?.querySelector("[data-pin]")) || card || root.querySelector("[data-search]") || id("search");
+        target.focus({preventScroll:true});
+      }
+    }
+    if (animateResult) window.themeHost?.animatePage();
+    id("view-total").textContent = state.data?.ready || state.data?.appsReady ? number.format(data.count) + " 个项目" : "正在准备本机目录";
+    id("grid-title").textContent = number.format(data.count)+" 项";
+    window.themeHost.resetStream(data.page,lastPage);
     id("export").disabled = !data.count || Boolean(state.activeJob);
     resultsGrid.setAttribute("aria-busy", "false");
-    resultsGrid.inert = false;
   } catch (error) {
     if (generation === state.generation) {
       resultsGrid.setAttribute("aria-busy", "false");
@@ -214,6 +264,10 @@ async function loadPage() {
 }
 
 function renderGrid() {
+  const order=id("order"), relevance=order.querySelector('option[value="相关度"]');
+  if(state.filters.text && !relevance)order.add(new Option("相关度","相关度"),0);
+  else if(!state.filters.text)relevance?.remove();
+  order.value=state.filters.text && classicRanked?"相关度":state.filters.order;
   closeMenu();
   observer?.disconnect();
   queued.clear();
@@ -224,8 +278,9 @@ function renderGrid() {
   const items = state.items;
   id("empty").hidden = Boolean(items.length);
   if (!items.length) {
-    id("empty-title").textContent = state.data?.ready ? "没有匹配的项目" : "正在准备文件库";
-    id("empty-note").textContent = state.data?.ready ? "可切换分类、文件格式或搜索词。" : "正在从 Everything 读取本机目录。";
+    id("empty-title").textContent = state.data?.appsReady || state.data?.ready ? "没有匹配的项目" : "正在准备文件库";
+    id("empty-note").textContent = state.data?.ready ? "可切换分类、文件格式或搜索词。" :
+      state.data?.appsReady ? "当前仅收录本机应用。连接 Everything 后可搜索文件。" : "正在读取本机应用。";
   }
   const fragment = document.createDocumentFragment();
   items.forEach((entry, index) => fragment.append(createCard(entry, index)));
@@ -267,12 +322,16 @@ function createCard(entry, index) {
   label.append(node("span", "card-title", entry.name), node("span", "card-meta", meta));
   button.append(media, label);
   cards.set(entry.key, { button, media, placeholder, entry });
-  button.addEventListener("click", () => selectItem(entry));
-  button.addEventListener("dblclick", () => act("open_item", entry));
+  button.addEventListener("focus",()=>selectItem(entry));
+  button.addEventListener("click",event=>{
+    selectItem(entry);
+    if(entry.kind==="应用" && event.detail<2)act("open_item",entry);
+  });
+  if(entry.kind!=="应用")button.addEventListener("dblclick",()=>act("open_item",entry));
   button.addEventListener("contextmenu", event => {
     event.preventDefault();
     selectItem(entry);
-    openMenu(event.clientX, event.clientY, entry);
+    openMenu(event.clientX, event.clientY, entry, button);
   });
   button.addEventListener("keydown", event => cardKeys(event, index, entry));
   return button;
@@ -327,6 +386,7 @@ function selectItem(entry) {
   id("selection-name").textContent = entry.name;
   id("selection-path").textContent = entry.target || entry.path;
   id("selection-path").title = entry.path + (entry.target ? "\n" + entry.target : "");
+  id("selection-projects").hidden = entry.kind !== "文件";
   id("locate").disabled = !entry.locatable;
 }
 
@@ -335,6 +395,11 @@ async function act(action, entry = state.selected) {
   if (!entry) return;
   try {
     await api()[action](entry.key);
+    if (action === "open_item" && entry.kind === "应用") window.themeHost?.event("app-opened");
+    if (action === "open_item" && window.themeHost?.summoned) {
+      window.themeHost.summoned = false;
+      await api().window_action("minimize");
+    }
     if (action === "copy_path") notify("已复制路径");
   } catch (error) {
     report(error);
@@ -342,8 +407,10 @@ async function act(action, entry = state.selected) {
 }
 
 function cardKeys(event, index, entry) {
+  if(event.isComposing || event.keyCode===229 || event.ctrlKey || event.altKey || event.metaKey)return;
   if (event.key === "Enter") {
     event.preventDefault();
+    if(event.repeat || event.shiftKey)return;
     selectItem(entry);
     act("open_item", entry);
     return;
@@ -352,7 +419,7 @@ function cardKeys(event, index, entry) {
     event.preventDefault();
     selectItem(entry);
     const rect = event.currentTarget.getBoundingClientRect();
-    openMenu(rect.left + 18, rect.bottom - 13, entry);
+    openMenu(rect.left + 18, rect.bottom - 13, entry, event.currentTarget);
     return;
   }
   const columns = getComputedStyle(resultsGrid).gridTemplateColumns.split(/\s+/).length;
@@ -366,18 +433,54 @@ function cardKeys(event, index, entry) {
   }
 }
 
-function openMenu(x, y, entry) {
-  const menu = id("context-menu");
+// Replacing a pressed button prevents the browser from delivering its click.
+function renderAfterPointerRelease(container,render,visible,signal){
+  let pressed=null,pending=false;
+  container.addEventListener("pointerdown",event=>{
+    if(event.isPrimary && event.target.closest("button"))pressed=event.pointerId;
+  },{capture:true,signal});
+  function update(){
+    if(pressed!==null){pending=true;return;}
+    render();
+  }
+  function release(event){
+    if(pressed===null || (event.pointerId!=null && event.pointerId!==pressed))return;
+    pressed=null;
+    if(pending){
+      pending=false;
+      requestAnimationFrame(()=>{if(container.isConnected && visible())update();});
+    }
+  }
+  for(const name of ["pointerup","pointercancel","blur"])
+    window.addEventListener(name,release,{capture:name!=="blur",signal});
+  window.addEventListener("pointermove",event=>{if(!event.buttons)release(event);},{signal});
+  return update;
+}
+
+function entryMenuOptions(entry,origin,assignFile){
   const options = [["打开", "external", () => act("open_item", entry)]];
+  if(entry.kind==="文件" && entry.locatable)options.push(["归入项目","folder",assignFile ||
+    (()=>window.projectView.attachFile(origin?.closest(".theme-view") || document.body,window.themeHost.core,entry))]);
+  if (entry.kind === "文件" && entry.locatable) options.push(["查看占用与用途", "folder", () => {
+    closeMenu();
+    window.openStorageCleanup(window.themeHost.core,entry);
+    id("shared-dialog").addEventListener("close",()=>origin?.focus({preventScroll:true}),{once:true});
+  }]);
   if (entry.locatable) options.push(["在资源管理器中定位", "folder", () => act("locate", entry)]);
   options.push(["复制路径", "copy", () => act("copy_path", entry)]);
   if (entry.kind === "应用") options.push(["调整应用分类", "apps", () => editCategory(entry)]);
+  return options;
+}
+let menuOrigin=null;
+function openMenu(x,y,entry,origin,options=entryMenuOptions(entry,origin)) {
+  const menu=id("context-menu");
+  menuOrigin=origin;
   menu.replaceChildren(...options.map(([text, icon, handler]) => {
     const item = node("button", "", text);
     item.type = "button";
     item.role = "menuitem";
     item.prepend(glyph(icon));
-    item.addEventListener("click", handler);
+    item.addEventListener("click",()=>{closeMenu(true);Promise.resolve(handler()).catch(report);});
     return item;
   }));
   menu.hidden = false;
@@ -386,41 +489,181 @@ function openMenu(x, y, entry) {
   menu.firstElementChild.focus({ preventScroll: true });
 }
 
-function closeMenu() {
+function closeMenu(restoreFocus=false) {
   id("context-menu").hidden = true;
+  if(restoreFocus===true && menuOrigin?.isConnected)menuOrigin.focus({preventScroll:true});
+  menuOrigin=null;
 }
 
-let editing = null;
-function editCategory(entry) {
-  closeMenu();
-  editing = entry;
-  id("category-item").textContent = entry.name;
-  id("app-category").value = entry.category;
-  id("category-dialog").returnValue = "cancel";
-  id("category-dialog").showModal();
-}
-
-id("category-dialog").addEventListener("close", async () => {
-  if (id("category-dialog").returnValue !== "save" || !editing || id("app-category").value === editing.category) return;
-  try {
-    await api().assign(editing.key, id("app-category").value);
-    await loadSummary();
-    await loadPage();
-    notify("应用分类已保存");
-  } catch (error) {
-    report(error);
+id("context-menu").addEventListener("keydown", event => {
+  if(event.key==="Escape"){
+    event.preventDefault();event.stopPropagation();closeMenu(true);return;
+  }
+  const items = Array.from(event.currentTarget.querySelectorAll("button"));
+  const index = items.indexOf(document.activeElement);
+  const next = { ArrowDown: (index+1)%items.length, ArrowUp: (index+items.length-1)%items.length,
+    Home: 0, End: items.length-1 }[event.key];
+  if (next !== undefined) {
+    event.preventDefault();
+    items[next].focus();
   }
 });
 
-function showSettings() {
-  id("source").value = state.source;
-  id("settings").returnValue = "cancel";
-  id("settings").showModal();
+let editing = null;
+let categorySaving=false,categoryReturn=null;
+function editCategory(entry) {
+  closeMenu();
+  editing = entry;
+  const box=window.themeHost?.active==="bento" && window.themeHost.resultScrollBox();
+  const index=state.items.findIndex(item=>item.key===entry.key);
+  const origin=box?.getRootNode?.().activeElement;
+  categoryReturn=box && box.querySelector('[data-item="'+CSS.escape(entry.key)+'"]') && index>=0 ?
+    {box,index,key:entry.key,scroll:box.scrollTop,signature:state.querySignature,action:origin?.dataset.resultAction} : null;
+  id("category-item").textContent = entry.name;
+  id("app-category").value = entry.category;
+  id("category-status").hidden=true;
+  id("category-dialog").returnValue = "cancel";
+  id("category-dialog").preserveOnSummon=()=>categorySaving || id("app-category").value!==entry.category;
+  id("category-dialog").showModal();
 }
 
-async function startRefresh(rebuild = false) {
+const categoryDialog=id("category-dialog");
+categoryDialog.addEventListener("cancel",event=>{if(categorySaving)event.preventDefault();});
+categoryDialog.querySelector("form").addEventListener("submit", async event => {
+  if(categorySaving){event.preventDefault();return;}
+  const category=id("app-category"),value=category.value;
+  if(event.submitter?.value!=="save" || !editing || value===editing.category)return;
+  event.preventDefault();
+  const controls=[...event.currentTarget.elements],notice=id("category-status");
+  const submitter=event.submitter;
+  let saved=false;
+  categorySaving=true;
+  controls.forEach(control=>control.disabled=true);
+  notice.hidden=false;notice.textContent="正在保存分类…";
   try {
-    const job = await api().refresh(state.source || "", rebuild);
+    await api().assign(editing.key,value);
+    saved=true;
+  } catch (error) {
+    notice.textContent=error.message || String(error);
+  } finally {
+    categorySaving=false;
+    controls.forEach(control=>control.disabled=false);
+  }
+  if(!saved){submitter.focus();return;}
+  const returnTo=categoryReturn;
+  categoryDialog.close("save");
+  try{
+    await loadSummary();
+    await loadPage(window.themeHost?.streamLast,true,returnTo);
+    notify("应用分类已保存");
+  }catch(error){report(error);}
+});
+
+let draftIndexTool = "";
+let settingsSession = 0;
+let settingsOpener = null, savingSettings = false, initialSettings = null;
+const settingsDialog = id("settings");
+
+function settingsValues(){
+  return {source:id("source").value,tool:draftIndexTool,auto_refresh:id("auto-refresh").checked,
+          win_key_launcher:id("win-key-launcher").checked,bento_motion:id("bento-motion").value,theme:id("settings-theme").value};
+}
+function releaseSettingsPage(restoreFocus){
+  if(settingsDialog.slot){
+    delete id("alternate-theme").dataset.settingsPage;
+    settingsDialog.removeAttribute("slot");
+    settingsDialog.removeAttribute("role");
+    document.body.append(settingsDialog);
+  }
+  if(restoreFocus && settingsOpener?.isConnected)settingsOpener.focus({preventScroll:true});
+  settingsOpener=null;
+}
+function closeSettings(reason,restoreFocus=true){
+  if(!settingsDialog.open)return;
+  settingsDialog.close(reason);
+  releaseSettingsPage(restoreFocus);
+}
+settingsDialog.addEventListener("close",()=>{
+  if(settingsDialog.open || !settingsOpener)return;
+  const focused=document.activeElement;
+  // A native close event may arrive after focus has moved into a new action.
+  releaseSettingsPage(!focused || focused===document.body || settingsDialog.contains(focused));
+});
+settingsDialog.addEventListener("cancel",event=>{
+  event.preventDefault();
+  if(!savingSettings)closeSettings("cancel");
+});
+document.addEventListener("keydown",event=>{
+  if(event.key!=="Escape" || !settingsDialog.open || !settingsDialog.slot || event.defaultPrevented || event.isComposing ||
+      settingsDialog.querySelector("select:open") || document.querySelector("dialog:modal"))return;
+  event.preventDefault();event.stopImmediatePropagation();
+  if(!savingSettings)closeSettings("cancel");
+},true);
+for(const button of settingsDialog.querySelectorAll('[value="cancel"],[data-cancel-settings]')){
+  button.onclick=()=>{if(!savingSettings)closeSettings("cancel");};
+}
+function displayIndexTool(path) {
+  draftIndexTool = path;
+  id("index-tool").textContent = path || "自动查找";
+  id("index-tool").title = path;
+  id("reset-index-tool").disabled = !path;
+}
+function sourceError(message = "") {
+  id("index-source-error").textContent = message;
+  id("index-source-error").hidden = !message;
+}
+id("pick-index-tool").addEventListener("click", async () => {
+  const session = settingsSession;
+  try {
+    const path = await api().pick_index_tool();
+    if (path && id("settings").open && session === settingsSession) {
+      displayIndexTool(path);
+      sourceError();
+    }
+  } catch (error) {
+    if (id("settings").open && session === settingsSession) sourceError(error.message || String(error));
+  }
+});
+id("reset-index-tool").addEventListener("click", () => { displayIndexTool(""); sourceError(); });
+function showSettings(opener) {
+  if(settingsDialog.open)return;
+  ++settingsSession;
+  sourceError();
+  displayIndexTool(state.data?.indexTool || "");
+  const selector = id("source");
+  if (state.source && !Array.from(selector.options).some(option => option.value === state.source)) {
+    selector.add(new Option(state.source, state.source));
+  }
+  id("source").value = state.source;
+  id("auto-refresh").checked = window.themeHost?.core.prefs().auto_refresh !== false;
+  id("win-key-launcher").checked = window.themeHost?.core.prefs().win_key_launcher === true;
+  const host=window.themeHost;
+  id("settings-theme").replaceChildren(...host.availableThemes().map(([key,label])=>new Option(label,key)));
+  id("settings-theme").value=host.active;
+  id("bento-motion-setting").hidden=host.active!=="bento";
+  id("bento-motion").value=host.core.prefs().bento_motion||"system";
+  settingsDialog.returnValue="cancel";
+  settingsOpener=opener || id("settings-button");
+  initialSettings=settingsValues();
+  settingsDialog.preserveOnSummon=()=>savingSettings || JSON.stringify(settingsValues())!==JSON.stringify(initialSettings);
+  if(host.active==="bento"){
+    const pageHost=id("alternate-theme");
+    settingsDialog.slot="bento-settings";
+    settingsDialog.setAttribute("role","region");
+    pageHost.append(settingsDialog);
+    pageHost.dataset.settingsPage="";
+    settingsDialog.show();
+    settingsDialog.querySelector("[value=cancel]").focus();
+  }else settingsDialog.showModal();
+  settingsDialog.querySelector(".settings-groups").scrollTop=0;
+}
+
+let requestingRefresh=false;
+async function startRefresh(rebuild = false, automatic = false) {
+  if(requestingRefresh || state.activeJob)return;
+  requestingRefresh=true;
+  try {
+    const job = await api().refresh(state.source || "", rebuild, automatic);
     state.activeJob = job.id;
     window.themeHost?.event("job");
     status(job.message, true);
@@ -431,12 +674,48 @@ async function startRefresh(rebuild = false) {
     jobTimer = setTimeout(checkJob, 360);
   } catch (error) {
     report(error);
-  }
+  } finally {requestingRefresh=false;}
+}
+
+let checkingShortcuts = false, checkShortcutsAgain = false;
+async function syncLauncherShortcuts() {
+  if (!state.data?.appsReady || state.activeJob) return;
+  if (checkingShortcuts) { checkShortcutsAgain = true; return; }
+  checkingShortcuts = true;
+  try {
+    do {
+      checkShortcutsAgain = false;
+      if (await api().sync_shortcuts()) {
+        window.themeHost?.event("shortcuts");
+        await loadSummary();
+        await loadPage(window.themeHost?.streamLast,true);
+      }
+    } while (checkShortcutsAgain);
+  } catch (error) { report(error); }
+  finally { checkingShortcuts = false; }
+}
+
+window.addEventListener("focus",syncLauncherShortcuts);
+setInterval(syncLauncherShortcuts, 30000);
+
+let lastAutoAttempt = 0;
+function refreshIfDue() {
+  if (!state.data?.ready || state.activeJob || window.themeHost?.core.prefs().auto_refresh === false) return;
+  const now = Date.now();
+  const hour = 3600000;
+  const snapshot = Date.parse(state.data.catalogTime);
+  if (now - lastAutoAttempt < hour || (Number.isFinite(snapshot) && now - snapshot < 24 * hour)) return;
+  lastAutoAttempt = now;
+  startRefresh(false, true);
 }
 
 async function checkJob() {
   try {
     const job = await api().job();
+    if (job.appsReady && !state.data?.ready && (!state.data?.appsReady || job.status === "error")) {
+      await loadSummary();
+      await loadPage();
+    }
     if (job.status === "running") {
       status(job.message, true);
       jobTimer = setTimeout(checkJob, 500);
@@ -449,48 +728,94 @@ async function checkJob() {
     status(job.message || "双击打开项目");
     if (job.status === "error") {
       id("export").disabled = !state.result?.count;
-      notify(job.message, true);
+      if (!job.automatic || !state.data?.appsReady) notify(job.message, true);
     } else {
       await loadSummary();
-      await loadPage();
+      const host = window.themeHost;
+      if (!job.automatic || host.streamFirst === host.streamLast) await loadPage();
+      window.projectView?.refresh();
     }
   } catch (error) {
     report(error);
   }
 }
 
-id("settings").addEventListener("close", () => {
-  if (id("settings").returnValue === "save") state.source = id("source").value;
+id("settings").querySelector("form").addEventListener("submit", async event => {
+  if (event.submitter?.value !== "save") return;
+  event.preventDefault();
+  if(savingSettings)return;
+  const values=settingsValues(),host=window.themeHost;
+  const newSource=values.source!==state.source || values.tool!==(state.data?.indexTool || "");
+  const changes={};
+  for(const key of ["auto_refresh","win_key_launcher","theme","bento_motion"]){
+    if(values[key]!==initialSettings[key])changes[key]=values[key];
+  }
+  savingSettings=true;
+  const form=settingsDialog.querySelector("form");
+  form.inert=true;settingsDialog.setAttribute("aria-busy","true");sourceError();
+  let sourceSaved=false;
+  try{
+    if(newSource){
+      await api().configure_index_source(values.source,values.tool);
+      state.source=values.source;
+      if(state.data)Object.assign(state.data,{source:values.source,indexTool:values.tool});
+      sourceSaved=true;
+    }
+    if(Object.keys(changes).length)await host.saveSettings(changes);
+    closeSettings("save");
+    if(changes.theme)host.switchTo(changes.theme,false);
+  }catch(error){
+    sourceError((sourceSaved?"索引来源已保存。":"")+(error.message || String(error)));
+  }finally{
+    form.inert=false;savingSettings=false;settingsDialog.removeAttribute("aria-busy");
+    if(settingsDialog.open)event.submitter.focus();
+    if(sourceSaved && !state.data?.ready)startRefresh();
+  }
 });
-id("settings-button").addEventListener("click", showSettings);
+id("settings-button").addEventListener("click",()=>showSettings(id("settings-button")));
+id("open-organizer").addEventListener("click",()=>{
+  if(settingsDialog.preserveOnSummon?.()){sourceError("请先保存设置或取消更改，再打开整理台。");return;}
+  closeSettings("cancel",false);
+  window.themeHost.openOrganizer();
+});
 id("refresh").addEventListener("click", () => startRefresh());
 id("rebuild").addEventListener("click", () => {
-  id("settings").close("cancel");
+  if(settingsDialog.preserveOnSummon?.()){sourceError("请先保存设置或取消更改，再重新筛选。");return;}
+  closeSettings("cancel");
   startRefresh(true);
 });
 id("open").addEventListener("click", () => act("open_item"));
+id("selection-projects").addEventListener("click", () => {
+  if (state.selected?.kind === "文件") window.openProjects(null,state.selected.path);
+});
 id("locate").addEventListener("click", () => act("locate"));
 id("copy").addEventListener("click", () => act("copy_path"));
-id("export").addEventListener("click", async () => {
+let exporting=false;
+async function exportResults() {
+  if(exporting || state.activeJob || !state.result?.count || state.querySignature!==JSON.stringify(currentFilter()))return;
+  exporting=true;
   id("export").disabled = true;
   try {
     if (await api().export(currentFilter())) notify("筛选结果已导出");
   } catch (error) {
     report(error);
   } finally {
+    exporting=false;
     id("export").disabled = !state.result?.count || Boolean(state.activeJob);
   }
-});
+}
+id("export").addEventListener("click",exportResults);
 id("search").addEventListener("input", () => {
-  const value = id("search").value;
-  id("clear-search").hidden = !value;
-  id("search-shortcut").hidden = Boolean(value);
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    state.filters.text = value.trim();
-    state.page = 0;
-    loadPage();
-  }, 190);
+  window.themeHost.core.search(id("search").value);
+});
+id("search").addEventListener("keydown",event=>{
+  if(event.isComposing || event.keyCode===229 || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey)return;
+  if(event.key==="Enter"){
+    event.preventDefault();
+    if(!event.repeat)window.themeHost.core.firstSearchMatch(event.currentTarget).then(item=>item && act("open_item",item)).catch(report);
+  }else if(event.key==="ArrowDown" && state.querySignature===JSON.stringify(currentFilter())){
+    const first=resultsGrid.querySelector(".card");if(first){event.preventDefault();first.focus();}
+  }
 });
 id("clear-search").addEventListener("click", () => {
   id("search").value = "";
@@ -503,15 +828,15 @@ id("format").addEventListener("change", event => {
   loadPage();
 });
 id("order").addEventListener("change", event => {
-  state.filters.order = event.currentTarget.value;
+  classicRanked=event.currentTarget.value==="相关度";
+  state.filters.order = classicRanked?"最近修改":event.currentTarget.value;
   state.page = 0;
   loadPage();
 });
-id("previous").addEventListener("click", () => { state.page -= 1; loadPage(); });
-id("next").addEventListener("click", () => { state.page += 1; loadPage(); });
 document.addEventListener("click", event => { if (!event.target.closest("#context-menu")) closeMenu(); });
 bodyScroll.addEventListener("scroll", closeMenu, { passive: true });
 document.addEventListener("keydown", event => {
+  if (event.isComposing || event.keyCode === 229 || document.querySelector("dialog[open]")) return;
   if (event.ctrlKey && event.key.toLowerCase() === "f") {
     event.preventDefault();
     id("search").focus();
@@ -526,11 +851,15 @@ window.addEventListener("pywebviewready", async () => {
   try {
     await window.themeHost?.init();
     await loadSummary();
+    syncLauncherShortcuts();
+    if (state.data.ready) api().scan_projects().then(()=>window.themeHost?.event("project-scan")).catch(report);
     id("search").placeholder = "在图片中搜索";
     id("crumb").textContent = "文件分类";
     await loadPage();
-    if (!state.data.ready) startRefresh(true);
+    if (!state.data.ready) startRefresh(true, true);
     else status("双击打开 · 右键查看更多操作");
+    setTimeout(refreshIfDue, 15000);
+    setInterval(refreshIfDue, 10 * 60000);
   } catch (error) {
     report(error);
   }

@@ -1,5 +1,5 @@
 """Local, review-first inbox proposals and recoverable filesystem operations."""
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, ExitStack
 import json
 import msvcrt
 import os
@@ -18,6 +18,13 @@ from windows_shell import recycle
 
 RECYCLE_ACTIONS={"duplicate","installer"}
 ARCHIVE_ACTIONS={"archive","version"}
+
+
+def marker_exemption(op):
+    """Only an explicit directory anchor may exempt its own project markers."""
+    if op["action"]=="asset" and not op.get("projectAnchor"):
+        return Path(op["projectRoot"])
+    return None
 
 
 class Organizer:
@@ -62,8 +69,11 @@ class Organizer:
         return validate(self.editable_config())
 
     def editable_config(self):
-        try:return {**defaults(),**json.loads(self.rules.read_text("utf-8-sig"))}
+        try:stored=json.loads(self.rules.read_text("utf-8-sig"))
         except FileNotFoundError:return defaults()
+        if not isinstance(stored,dict):
+            raise ValueError("整理规则应为 JSON 对象")
+        return {**defaults(),**stored}
 
     def configure(self, config):
         checked=validate(config)
@@ -106,15 +116,24 @@ class Organizer:
         groups,*_=suggestions(files,self.projects,config,False)
         with closing(self.connect()) as db:
             ignored={r[0] for r in db.execute("SELECT id FROM dismissed")}
-        return len({r["path"] for group in groups if group["id"] not in ignored for r in group["items"]})
+        return len({row["path"] for group in groups
+                    if group["action"] in ARCHIVE_ACTIONS and group["id"] not in ignored
+                    for row in group["items"]})
 
     def scan(self, duplicates=False):
         with self.lock:
-            config=self.config()
             files, notices, backends = {}, [], []
-            kept=self.kept(config["days"])
+            try:
+                config=self.config()
+                inboxes=config["inboxes"]
+            except (OSError,ValueError) as error:
+                # History and undo remain available when a configured directory goes offline.
+                notices.append("整理规则暂不可用："+str(error))
+                config=defaults()
+                inboxes=[]
+            kept=self.kept(config["days"]) if inboxes else set()
             protected_count=0
-            for value in config["inboxes"]:
+            for value in inboxes:
                 root=local_path(value)
                 try:
                     safe_directory(root)
@@ -211,6 +230,14 @@ class Organizer:
             raise ValueError("发现对应种子文件，已跳过")
         if self.projects and self.projects.owners_for_files([str(src)]):
             raise ValueError("该文件已有项目归属，保留原位")
+        if self.projects and row["action"] in {"asset","installer"}:
+            with closing(self.projects.connect()) as db:
+                exclusions=db.execute("""SELECT d.project_id FROM decision d
+                    JOIN visible_project p ON p.id=d.project_id
+                    JOIN member m ON m.project_id=d.project_id AND m.key=d.key
+                    WHERE d.key=? AND d.value='excluded' AND m.present=1""", (os.path.normcase(str(src)),))
+                if any(row["action"]=="installer" or pid==row["project"] for pid, in exclusions):
+                    raise ValueError("文件已在项目中排除，请重新扫描")
         if row["action"]!="link" and project_roots(self.projects,src.parents):
             raise ValueError("该目录已识别为工程，保留内部路径")
         if row["action"] in {"version","duplicate"}:
@@ -247,7 +274,7 @@ class Organizer:
                            (*row,op["path"],"在整理台确认关联",marker))
 
     def publish(self,op,source,signature,original):
-        project=Path(op["projectRoot"]) if op["action"]=="asset" else None
+        project=marker_exemption(op)
         for number in range(10000):
             target=original if not number else original.with_name(f"{original.stem} ({number}){original.suffix}")
             with locked_directories(target.parent):
@@ -311,20 +338,26 @@ class Organizer:
     def archive(self,op,src,config):
         dest=Path(op["dest"])
         project=Path(op["projectRoot"]) if op["action"]=="asset" else None
-        with locked_directories(project) if project else nullcontext():
+        with ExitStack() as held:
             if project:
                 active=next((p for p in self.projects.list() if p["id"]==op["project"]
                              and moment(p["modified"])>=time.time()-14*86400),None)
                 if active is None:
                     raise ValueError("工程不再可用或已不活跃")
-                actual,current,root_id=asset_destination(active,config)
+                actual,current,root_id,anchor_record,target_id=held.enter_context(asset_destination(active,config,self.projects))
                 if actual!=project or current!=dest or root_id!=op["projectRootId"] or src.is_relative_to(project):
                     raise ValueError("工程位置或素材规则已变化")
+                expected=op.get("projectAnchor")
+                if expected!=anchor_record or (op.get("assetDirectoryId") and target_id!=op["assetDirectoryId"]):
+                    raise ValueError("工程文件或素材目录已被替换，请重新扫描")
             other_roots=project_roots(self.projects,(dest,*dest.parents))-{project}
-            if protected_directory(dest,project=project) or other_roots or any(dest.is_relative_to(Path(x)) for x in config["exclude"]):
+            if protected_directory(dest,project=marker_exemption(op)) or other_roots or any(dest.is_relative_to(Path(x)) for x in config["exclude"]):
                 raise ValueError("目标目录已受保护")
             self.directory(dest,op)
             with locked_directories(dest):
+                if project and not op.get("assetDirectoryId"):
+                    with metadata_handle(dest,directory=True) as handle:
+                        op["assetDirectoryId"]=identity(handle,directory=True)[0][0]
                 final=dest/src.name
                 op.update(cross=not same_volume(src,dest))
                 if not op["cross"]:
@@ -378,6 +411,7 @@ class Organizer:
         if project_roots(self.projects,src.parents):
             raise ValueError("原位置现在属于工程，已保留待核对")
         project=Path(op["projectRoot"]) if op["action"]=="asset" else None
+        policy_root=marker_exemption(op)
         safe_directory(src.parent)
 
         def intact(path,expected):
@@ -385,7 +419,7 @@ class Organizer:
                 raise ValueError("文件已被编辑或替换，已保留："+str(path))
 
         def check_archive(path):
-            require_path(path,project=project)
+            require_path(path,project=policy_root)
             if project_roots(self.projects,path.parents)-{project}:
                 raise ValueError("归档路径现在属于其他工程，已保留待核对")
             safe_directory(path.parent)
@@ -393,6 +427,10 @@ class Organizer:
                 with metadata_handle(project,directory=True) as handle:
                     if identity(handle,directory=True)[0][0]!=op["projectRootId"]:
                         raise ValueError("工程目录身份已变化，已保留待核对")
+                if op.get("assetDirectoryId"):
+                    with metadata_handle(path.parent,directory=True) as handle:
+                        if identity(handle,directory=True)[0][0]!=op["assetDirectoryId"]:
+                            raise ValueError("素材目录身份已变化，已保留待核对")
 
         if not physical(src).exists():
             if final and not op.get("cross"):
@@ -440,7 +478,7 @@ class Organizer:
         if op.get("temporary"):
             tmp=Path(op["temporary"])
             if physical(tmp).exists():
-                require_path(tmp,project=project,internal=True)
+                require_path(tmp,project=policy_root,internal=True)
                 if op.get("temporaryId"):
                     self.recycle_verified(tmp,op["temporaryId"],partial=True)
                 elif op.get("copySig"):
@@ -477,7 +515,7 @@ class Organizer:
                     for directory,dev,ino in reversed(op["dirs"]):
                         p=Path(directory)
                         try:
-                            project=Path(op["projectRoot"]) if op["action"]=="asset" else None
+                            project=marker_exemption(op)
                             require_path(p,project=project,file=False)
                             with locked_directories(p.parent):
                                 safe_directory(p)

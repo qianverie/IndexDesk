@@ -38,7 +38,11 @@ export async function audit({run,until,send,type,select}){
   await until(()=>window.themeHost?.core.state.data?.ready);
   await hit('.tabs [data-tab="文件"]');
   await type("[data-search]","*.png");
-  await until(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector("[data-items] [data-item]"));
+  await until(()=>{
+    const state=window.themeHost.core.state;
+    return JSON.parse(state.querySignature).text==="*.png" && !document.querySelector("#results-grid").inert &&
+      document.querySelector("#alternate-theme").shadowRoot.querySelector("[data-items] [data-item]");
+  });
   const file=await run(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector("[data-items] [data-item]").dataset.item);
   await hit(byKey(file));
   await hit("[data-project-add]");

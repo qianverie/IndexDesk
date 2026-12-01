@@ -1,6 +1,6 @@
 """Read-only discovery and explanations for the organizer's inboxes."""
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime
 import hashlib
 import json
@@ -15,6 +15,7 @@ from library import FILE_TYPES, shell_folder
 from cleanup import identity, locked_directories, metadata_handle
 from mutation_policy import name_allowed, path_allowed
 from organizer_fs import full_digest, physical, safe_directory, sample, stamp
+from projects import ENGINEERING, GENERIC, SHARED_FOLDERS
 
 PROJECT_EXT = {"blend","psd","psb","aep","prproj","rpp","kra","kdenlive","sln","uproject","gltf","obj","fbx","ai","fig"}
 ASSET_KINDS = {"图片","视频","音频","文档"}
@@ -95,14 +96,55 @@ def is_installer(path,config):
     return path.suffix.casefold()[1:] in config["installerExtensions"]
 
 
-def asset_destination(project, config):
-    root=local_path(project["anchor"])
-    target=root/config["assetDirectory"]
-    safe_directory(target)
-    if protected_directory(target,project=root):
-        raise ValueError("工程素材目录已受保护或不可用")
-    with locked_directories(root), metadata_handle(root,directory=True) as handle:
-        return root,target,identity(handle,directory=True)[0][0]
+def check_dedicated_folder(project, anchor, projects, config):
+    root = anchor.parent
+    name = root.name.casefold()
+    inboxes = {Path(p) for p in (*config["inboxes"], *defaults()["inboxes"])}
+    if (anchor.suffix.lower()[1:] not in ENGINEERING or not path_allowed(anchor)
+            or root == Path(root.anchor) or root in inboxes or name in GENERIC | SHARED_FOLDERS
+            or name not in {anchor.stem.casefold(), project["title"].casefold()}):
+        raise ValueError("无法确认工程文件所在目录为专属目录")
+    with closing(projects.connect()) as db:
+        anchors = {Path(r[0]) for r in db.execute(
+            "SELECT path FROM member WHERE project_id=? AND role='anchor' AND present=1", (project["id"],))}
+        if anchor not in anchors:
+            raise ValueError("工程文件已不再是该项目的锚点")
+        for (other,) in db.execute("SELECT anchor FROM project WHERE id<>? AND anchor<>''", (project["id"],)):
+            other_path = Path(other)
+            if other_path.is_relative_to(root) or root.is_relative_to(other_path):
+                raise ValueError("此目录与其他工程共用")
+    # A new engineering file may precede the catalog notification.
+    with os.scandir(physical(root)) as entries:
+        engineering_suffixes = ENGINEERING | PROJECT_EXT
+        for entry in entries:
+            path = root / entry.name
+            if path.suffix.lower()[1:] in engineering_suffixes and path not in anchors:
+                raise ValueError("此目录包含未确认归属的工程文件")
+
+
+@contextmanager
+def asset_destination(project, config, projects):
+    anchor = local_path(project["anchor"])
+    inferred = project["kind"] == "候选项目"
+    root = anchor.parent if inferred else anchor
+    target = root / config["assetDirectory"]
+    with ExitStack() as held:
+        held.enter_context(locked_directories(root))
+        anchor_record = None
+        if inferred:
+            check_dedicated_folder(project, anchor, projects, config)
+            handle = held.enter_context(metadata_handle(anchor, reserve_name=True))
+            anchor_record = {"path":str(anchor), "signature":identity(handle)[0]}
+        safe_directory(target)
+        if (protected_directory(target, project=None if inferred else root)
+                or any(target.is_relative_to(Path(p)) for p in config["exclude"])):
+            raise ValueError("工程素材目录已受保护或不可用")
+        target_id = None
+        if physical(target).exists():
+            handle = held.enter_context(metadata_handle(target, directory=True, reserve_name=True))
+            target_id = identity(handle, directory=True)[0][0]
+        with metadata_handle(root, directory=True) as handle:
+            yield root, target, identity(handle, directory=True)[0][0], anchor_record, target_id
 
 
 def locations(source, root):
@@ -202,16 +244,19 @@ def suggestions(files, projects, config, duplicates):
         if choices:
             for pid,title,reason in choices:
                 if not inside_project and pid in active_by_id and kind_of(p) in ASSET_KINDS:
-                    try:
-                        if pid not in asset_targets:
-                            asset_targets[pid]=asset_destination(active_by_id[pid],config)
-                        root,dest,root_id=asset_targets[pid]
-                        if p.is_relative_to(root):
-                            raise ValueError("素材已经在工程内")
-                        add("asset","归位到 "+title,dest,p,reason,project=pid,projectRoot=str(root),projectRootId=root_id)
+                    if pid not in asset_targets:
+                        try:
+                            with asset_destination(active_by_id[pid],config,projects) as target:
+                                asset_targets[pid]=target
+                        except (OSError,ValueError):
+                            asset_targets[pid]=None
+                    target=asset_targets[pid]
+                    if target and not p.is_relative_to(target[0]):
+                        root,dest,root_id,anchor_record,target_id=target
+                        add("asset","归位到 "+title,dest,p,reason,project=pid,projectRoot=str(root),projectRootId=root_id,
+                            **({"assetDirectoryId":target_id} if target_id else {}),
+                            **({"projectAnchor":anchor_record} if anchor_record else {}))
                         continue
-                    except (OSError,ValueError):
-                        pass
                 add("link","关联到 "+title,title,p,reason,project=pid)
         elif inside_project:
             guarded+=1

@@ -650,7 +650,7 @@ class Library:
                 if "no such module" not in str(error) and "no such tokenizer" not in str(error):
                     raise
             else:
-                db.execute("INSERT INTO search_trigrams(search_trigrams) VALUES ('rebuild')")
+                self.enable_file_search_updates(db)
             db.execute("ANALYZE entries")
             db.executemany("INSERT OR REPLACE INTO library_meta VALUES (?,?)", (
                 ("schema", SCHEMA_VERSION), ("catalog_time", "" if apps_only else source_meta["time"]),
@@ -665,6 +665,25 @@ class Library:
     @staticmethod
     def insert(db, entries):
         db.executemany("INSERT OR IGNORE INTO entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", entries)
+
+    @staticmethod
+    def enable_file_search_updates(db):
+        # Call inside the entries writer transaction. Earlier builds can have both
+        # missing postings and stale rowids, so seed the external-content index once.
+        names = {r[0] for r in db.execute("""SELECT name FROM sqlite_master
+            WHERE name IN ('search_trigrams','file_search_insert','file_search_delete')""")}
+        if "search_trigrams" not in names or {"file_search_insert","file_search_delete"} <= names:
+            return
+        # _sync_shortcuts maintains shortcut: and app: keys separately.
+        db.execute("""CREATE TRIGGER IF NOT EXISTS file_search_insert AFTER INSERT ON entries
+            WHEN new.key GLOB 'file:*' BEGIN
+                INSERT INTO search_trigrams(rowid,searchable) VALUES (new.rowid,new.searchable);
+            END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS file_search_delete AFTER DELETE ON entries
+            WHEN old.key GLOB 'file:*' BEGIN
+                INSERT INTO search_trigrams(search_trigrams,rowid,searchable) VALUES ('delete',old.rowid,old.searchable);
+            END""")
+        db.execute("INSERT INTO search_trigrams(search_trigrams) VALUES ('rebuild')")
 
     def resolve_apps(self, shortcuts, potential_apps, types, overrides, standard_links, *, watched=None, require_registration=False):
         shortcuts = {key:value for key,value in shortcuts.items() if os.path.isfile(value[0])}

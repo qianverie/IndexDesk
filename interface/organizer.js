@@ -195,9 +195,12 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     if(!snapshot||!active)return;
     const s=snapshot;
     const uniqueFiles = s.proposedFiles;
+    const waiting = s.config.installerDays === s.config.days
+      ? s.waiting+" 个仍在 "+s.config.days+" 天等待期"
+      : s.waiting+" 个仍在等待期（安装包 "+s.config.installerDays+" 天，归档 "+s.config.days+" 天）";
     screen.querySelector(".org-status").textContent=[notice,s.proposals.length+" 组提案 · "+uniqueFiles+" 个文件",
       s.duplicateBytes?"经校验的副本 "+sizes(s.duplicateBytes)+"（进入回收站后仍占空间）":"",
-      s.protected?s.protected+" 个受保护，保留原位":"",s.waiting?s.waiting+" 个仍在 "+s.config.days+" 天等待期":"",
+      s.protected?s.protected+" 个受保护，保留原位":"",s.waiting?waiting:"",
       s.sources.join(" / "),...s.notices].filter(Boolean).join("　·　");
     undoButton.disabled=!s.history.some(b=>b.undoable);resume.hidden=!s.skipped;
     thumbs?.disconnect();

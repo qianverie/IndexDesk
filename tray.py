@@ -1,4 +1,5 @@
 """Optional Windows notification-area presence using the existing WinForms loop."""
+import sqlite3
 from threading import Thread
 from time import monotonic
 
@@ -61,21 +62,23 @@ class InboxTray:
             self.form.Hide()
 
     def tick(self, _sender, _event):
-        if not self.checking:
+        if self.enabled and not self.checking:
             self.checking = True
             Thread(target=self.check, name="organizer-reminder", daemon=True).start()
 
     def check(self):
         from System import Action, InvalidOperationException
+        count = None
         try:
-            count=self.count_files()
-        except (OSError,ValueError,RuntimeError):
-            count=None
-        try:
+            count = self.count_files()
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            pass  # Retry transient filesystem, configuration or database errors next tick.
+        finally:
             if self.enabled:
-                self.form.BeginInvoke(Action(lambda: self.notify(count)))
-        except InvalidOperationException:
-            pass  # The window closed while the read-only count was running.
+                try:
+                    self.form.BeginInvoke(Action(lambda: self.notify(count)))
+                except InvalidOperationException:
+                    self.checking = False  # The form no longer has a usable handle.
 
     def notify(self, count):
         from System.Windows.Forms import ToolTipIcon
@@ -85,7 +88,7 @@ class InboxTray:
         above = count > 30
         now = monotonic()
         if above and not self.above_threshold and now-self.last_notice>=86400:
-            self.icon.ShowBalloonTip(5000,"IndexDesk",f"桌面有 {count} 项整理建议，点击查看。",ToolTipIcon.Info)
+            self.icon.ShowBalloonTip(5000,"IndexDesk",f"桌面有 {count} 个可归档文件，点击查看。",ToolTipIcon.Info)
             self.last_notice = now
         self.above_threshold = above
 

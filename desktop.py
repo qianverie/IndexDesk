@@ -1010,11 +1010,14 @@ class Desktop:
         from library import Entry
         from organizer_fs import physical
         try:
+            paths=[p for p in self._organizer.affected_paths(result["id"]) if format_extension(str(p)) in FILE_TYPES]
+            if not paths:return result
             with self._library._shortcut_lock, closing(self._library.connect()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
                 if not db.execute("SELECT 1 FROM sqlite_master WHERE name='entries'").fetchone():return result
-                for path in self._organizer.affected_paths(result["id"]):
+                self._library.enable_file_search_updates(db)
+                for path in paths:
                     ext=format_extension(str(path))
-                    if ext not in FILE_TYPES:continue
                     key="file:"+str(path).lower()
                     real=physical(path)
                     if not real.exists():db.execute("DELETE FROM entries WHERE key=?",(key,))

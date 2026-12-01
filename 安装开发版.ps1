@@ -3,6 +3,7 @@ param(
     [string]$DataDirectory,
     [string]$ProgramsDirectory = [Environment]::GetFolderPath('Programs'),
     [string]$StartupDirectory = [Environment]::GetFolderPath('Startup'),
+    [switch]$EnableStartupHotkeys,
     [switch]$NoStart,
     [switch]$RemoveShortcuts
 )
@@ -23,7 +24,8 @@ if ($DataDirectory) {
     $links[0].Args += ' --data-dir ' + $quotedData
     $links[1].Args += ' ' + $quotedData
 }
-foreach ($link in $links) {
+$selected = if ($EnableStartupHotkeys -or $RemoveShortcuts) { $links } else { @($links[0]) }
+foreach ($link in $selected) {
     if (Test-Path -LiteralPath $link.Path) {
         $existing = $shell.CreateShortcut($link.Path)
         if ($existing.TargetPath -ne $pythonw -or $existing.Arguments.IndexOf(('"'+$link.Script+'"'),[StringComparison]::OrdinalIgnoreCase) -lt 0) {
@@ -58,7 +60,7 @@ try {
     & $python -B -c 'import webview, desktop, launcher_hotkey'
     if ($LASTEXITCODE) { throw '应用依赖检查失败。' }
 } finally { Pop-Location }
-foreach ($link in $links) {
+foreach ($link in $selected) {
     $directory = Split-Path -Parent $link.Path
     [void][IO.Directory]::CreateDirectory($directory)
     $tempLink = Join-Path $directory ([Guid]::NewGuid().ToString() + '.lnk')
@@ -78,7 +80,8 @@ foreach ($link in $links) {
     }
 }
 if (-not $NoStart) {
-    Start-Process -FilePath $pythonw -ArgumentList $links[1].Args -WorkingDirectory $PSScriptRoot -WindowStyle Hidden
+    $entry = if ($EnableStartupHotkeys) { $links[1] } else { $links[0] }
+    Start-Process -FilePath $pythonw -ArgumentList $entry.Args -WorkingDirectory $PSScriptRoot -WindowStyle Hidden
 }
 Write-Host '安装完成。可从开始菜单打开 IndexDesk。'
-if (-not $NoStart) { Write-Host '备用呼出快捷键为 Ctrl+Alt+I。' }
+if ($EnableStartupHotkeys) { Write-Host '已启用登录时的 Ctrl+Alt+I 呼出快捷键。' }

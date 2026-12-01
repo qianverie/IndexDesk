@@ -99,7 +99,7 @@ class OfficeCacheTest(unittest.TestCase):
         amounts = sum(rows[p]["allocated"] for p in eligible)
         self.assertGreater(amounts, 0)
         result = self.engine.move(ids)
-        self.assertTrue(all(r["ok"] for r in result))
+        self.assertTrue(all(r["ok"] for r in result),result)
         self.assertEqual(sum(r["bytes"] for r in result), amounts)
         self.assertFalse(any(p.exists() for p in eligible))
         self.assertTrue(all(d.read_bytes() == b"original user data" for d in documents))
@@ -137,11 +137,11 @@ class OfficeCacheTest(unittest.TestCase):
         self.assertEqual(self.rows()[self.wasm]["kind"],"protect")
         self.assertFalse(self.engine.held())
 
-    def test_vault_recheck_before_permanent_cleanup(self):
+    def test_vault_recheck_before_shell_recycle(self):
         rows=self.rows()
         self.assertTrue(all(r["ok"] for r in self.engine.move([rows[self.js]["id"],rows[self.wasm]["id"]])))
         held={Path(r["path"]):r["id"] for r in self.engine.held()}
-        result=self.engine.finish([held[self.wasm]],"purge")[0]
+        result=self.engine.finish([held[self.wasm]],"recycle")[0]
         self.assertTrue(result["ok"],result)
         self.assertEqual(result["bytes"],rows[self.wasm]["allocated"])
         vaulted=next(path for path in self.engine.vault.rglob(self.script.name))
@@ -149,32 +149,27 @@ class OfficeCacheTest(unittest.TestCase):
         data=b"X"*before.st_size
         vaulted.write_bytes(data)
         os.utime(vaulted,ns=(before.st_atime_ns,before.st_mtime_ns))
-        self.assertFalse(self.engine.finish([held[self.js]],"purge")[0]["ok"])
+        self.assertFalse(self.engine.finish([held[self.js]],"recycle")[0]["ok"])
         self.assertTrue(self.engine.finish([held[self.js]],"restore")[0]["ok"])
         self.assertEqual(self.script.read_bytes(),data)
 
-    def test_interrupted_cleanup_accounts_only_for_removed_allocations(self):
+    def test_shell_recycle_failure_preserves_whole_group_and_ledger(self):
         second=self.js/"fedcba9876543210_0"
         second.write_bytes(self.script.read_bytes())
         row=self.rows()[self.js]
         key=row["id"]
         self.assertTrue(self.engine.move([key])[0]["ok"])
         entries=[next(self.engine.vault.rglob(name)) for name in (self.script.name,second.name)]
-        dispose=self.engine.groups._dispose
-        def interrupt_after_one(handle):
-            if any(not path.exists() for path in entries):
-                raise OSError("测试中断")
-            dispose(handle)
-        with patch.object(self.engine.groups,"_dispose",side_effect=interrupt_after_one):
-            partial=self.engine.finish([key],"purge")[0]
+        with patch("cleanup_groups.recycle",side_effect=OSError("测试中断")) as shell:
+            partial=self.engine.finish([key],"recycle")[0]
+        shell.assert_called_once()
         self.assertFalse(partial["ok"])
         self.assertEqual(partial["id"],key)
-        self.assertEqual(sum(p.exists() for p in entries),1)
-        self.assertGreater(partial["bytes"],0)
-        self.assertGreater(partial["heldBytes"],0)
-        self.assertEqual(partial["bytes"]+partial["heldBytes"],row["allocated"])
+        self.assertEqual(sum(p.exists() for p in entries),2)
+        self.assertEqual(partial["bytes"],0)
+        self.assertEqual(partial["heldBytes"],row["allocated"])
         self.assertEqual(self.engine.held()[0]["allocated"],partial["heldBytes"])
-        retry=self.engine.finish([key],"purge")[0]
+        retry=self.engine.finish([key],"recycle")[0]
         self.assertTrue(retry["ok"],retry)
         self.assertEqual(retry["bytes"],partial["heldBytes"])
         self.assertFalse(self.engine.held())

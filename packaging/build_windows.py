@@ -19,7 +19,7 @@ PYTHON_SHA256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb3
 APP_FILES = (
     "main.py", "desktop.py", "cleanup.py", "cleanup_sources.py", "cleanup_volumes.py", "cleanup_coverage.py",
     "cleanup_groups.py", "cleanup_group_sources.py", "organizer.py", "organizer_rules.py", "organizer_fs.py",
-    "catalog.py", "library.py", "preferences.py", "launcher_signal.py",
+    "catalog.py", "library.py", "preferences.py", "launcher_signal.py", "mutation_policy.py", "tray.py",
     "launcher_hotkey.py", "win_key.py", "window_chrome.py", "windows_shell.py", "media_preview.py", "project_playback.py", "thumbnails.py",
     "assets.py", "projects.py", "source_projects.py", "creative_projects.py", "artwork_projects.py", "workflow_artwork.py", "workflow_sources.py", "manifest_projects.py", "project_media_tags.py", "project_image_matches.py", "project_video_matches.py", "project_video_timeline.py",
     "project_video_edits.py", "kdenlive_media.py", "blend_dependencies.py", "markdown_assets.py", "web_assets.py", "node_assets.py", "work_titles.py", "moved_applications.py",

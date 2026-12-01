@@ -37,8 +37,8 @@ export async function audit({run,until,click}) {
   await back();await action("扫描结果");
   await until(selector=>document.querySelector(selector)?.disabled===false,select);
   await selectTwo();
-  await action("清理所选");await action("确认清理并释放空间");await results();
+  await action("所选项移入回收站");await action("确认移入回收站");await results();
   assert.deepEqual(paths.map(existsSync),[false,false,true]);
   assert.deepEqual(await readFile(doc),bytes[2]);
-  console.log("PASS WPS busy protection, batch checkbox, quarantine, exact restore, permanent cleanup of two private groups, document preserved.");
+  console.log("PASS WPS busy protection, batch checkbox, quarantine, exact restore, Shell recycle of two private groups, document preserved.");
 }

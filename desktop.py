@@ -18,8 +18,10 @@ from datetime import date, datetime, time, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from cleanup import Cleanup, file_disk_usage
+from cleanup import Cleanup, file_disk_usage, identity as file_identity, locked_directories, metadata_handle, rename_object
+from mutation_policy import name_allowed, require_path
 from organizer import Organizer
+from organizer_rules import project_roots
 from cleanup_volumes import BROWSER_SETTINGS, browser_program, recycle_usage
 from assets import AssetIndex
 from catalog import APP, PORTABLE_INSTANCE, Everything, drive_roots, local_date, save_source_options, size_text
@@ -173,6 +175,8 @@ class Desktop:
         self._catalog, self._library, self._source = catalog, library, source
         self._picked_index_tool = None
         self._window = None
+        self._tray = None
+        self.start_hotkeys = None
         self._previews = ThreadPoolExecutor(max_workers=5, thread_name_prefix="previews")
         self._lock = threading.Lock()
         self._job = {"status": "idle", "message": "", "id": 0}
@@ -387,7 +391,12 @@ class Desktop:
                 entries = self._library.find(keys)
                 existing=set(self._preferences.read()["pinned"])
                 value["pinned"] = [key for key in keys if key in entries or key in existing]
-        return self._preferences.save(value)
+        result=self._preferences.save(value)
+        if isinstance(value,dict) and "tray_reminders" in value:
+            self._sync_tray()
+        if result["win_key_launcher"] and self.start_hotkeys:
+            self.start_hotkeys()
+        return result
 
     def _launch_links(self,links):
         projects = {row["id"]:row for row in self._projects.list()} if any(link["kind"]=="project" for link in links) else {}
@@ -676,7 +685,7 @@ class Desktop:
             with self._cleanup.lock:
                 moved=self._cleanup.move(ids)
                 staged=[r["id"] for r in moved if r["ok"]]
-                finished=self._cleanup.finish(staged,"purge") if staged else []
+                finished=self._cleanup.finish(staged,"recycle") if staged else []
                 for row in finished:
                     if not row["ok"]:
                         row["reason"]="已移入隔离区，可在隔离区查看。"+row["reason"]
@@ -843,10 +852,25 @@ class Desktop:
             item["category"] = "文件夹" if item["folder"] else FILE_TYPES.get(extension,"文件")
             item["openable"] = item["folder"] or extension in usable
             item["access"] = self._disk_access(path)
+            if not item["folder"] and (access:=self._file_mutation_token(path)):
+                item["mutationAccess"]=access
         return items
 
     def _disk_access(self, path):
         return hmac.digest(self._disk_search_secret,path.encode("utf8"),"sha256").hex()
+
+    def _mutation_access(self, path, signature):
+        value=json.dumps([path,signature],ensure_ascii=True).encode("ascii")
+        return hmac.digest(self._disk_search_secret,b"mutation\0"+value,"sha256").hex()
+
+    def _file_mutation_token(self,path):
+        file=Path(path)
+        try:
+            require_path(file)
+            with metadata_handle(file) as handle:
+                return self._mutation_access(path,file_identity(handle)[0])
+        except (OSError,ValueError):
+            return None
 
     def _disk_path(self, path, access):
         selected = str(path)
@@ -883,7 +907,13 @@ class Desktop:
     def bento_archived_projects(self):
         return self._projects.archived()
 
-    def bento_shell_action(self,action,source,key,access=None,value=""):
+    def bento_library_mutation_access(self,key):
+        item=self._item(key)
+        if item.kind=="文件" and (access:=self._file_mutation_token(item.path)):
+            return access
+        raise ValueError("文件受保护或当前无法核实身份")
+
+    def bento_shell_action(self,action,source,key,access=None,value="",mutation_access=None):
         if source=="project":
             with closing(self._projects.connect()) as db:
                 row=db.execute("SELECT anchor FROM project WHERE id=?",(key,)).fetchone()
@@ -908,24 +938,54 @@ class Desktop:
             return windows_shell.context_menu(path)
         if action=="elevate" and source=="library" and item.kind=="应用" and local_path(path) and Path(path).suffix.lower() in (".exe",".lnk"):
             return os.startfile(path,"runas")
-        if source=="project" or (source=="library" and item.kind!="文件") or not local_path(path) or not os.path.isfile(path):
-            raise ValueError("此操作需要有效的本地文件")
+        if action not in {"rename","recycle"}:
+            raise ValueError("未知的文件操作")
+        if (source!="disk" and (source!="library" or item.kind!="文件")) or not isinstance(mutation_access,str) or not mutation_access.isascii():
+            raise ValueError("请重新搜索文件以核验身份")
         old=Path(path)
+        require_path(old)
         if action=="rename":
-            name=str(value).strip()
-            if not name or name in (".","..") or len(name)>255 or name[-1] in ". " or any(ord(x)<32 or x in '<>:"/\\\\|?*' for x in name) or old.with_name(name).is_reserved():
+            if not isinstance(value,str) or not name_allowed(value):
                 raise ValueError("请输入有效的文件名称")
-            new=old.with_name(name)
-            if str(old)==str(new): return str(old)
-            old.rename(new)
-        elif action=="recycle":
-            import windows_shell
-            windows_shell.recycle(old)
-        else: raise ValueError("未知的文件操作")
+            new=old.with_name(value)
+            require_path(new)
+        else:
+            new=old.with_name(".indexdesk-search-"+secrets.token_hex(16)+old.suffix)
+        with locked_directories(old.parent):
+            require_path(old)
+            if action=="rename":
+                require_path(new)
+            if project_roots(self._projects,old.parents) or self._projects.owners_for_files([path]):
+                raise ValueError("已关联工程的文件受保护")
+            with metadata_handle(old,exclusive=True) as handle:
+                signature=file_identity(handle)[0]
+                if not hmac.compare_digest(self._mutation_access(path,signature),mutation_access):
+                    raise ValueError("文件自搜索后已被替换或修改")
+                if str(old)==str(new):
+                    return str(old)
+                rename_object(handle,new)
+            if action=="recycle":
+                import windows_shell
+                def verify():
+                    with metadata_handle(new) as handle:
+                        if file_identity(handle)[0]!=signature:
+                            raise ValueError("待回收文件身份已变化")
+                try:
+                    windows_shell.recycle(new,verify=verify)
+                except (OSError,ValueError) as error:
+                    try:
+                        with metadata_handle(new,exclusive=True) as handle:
+                            if file_identity(handle)[0]!=signature:
+                                raise ValueError("暂存文件身份已变化")
+                            rename_object(handle,old)
+                    except (OSError,ValueError):
+                        raise ValueError(f"无法确认回收或复位，请检查暂存位置：{new}") from error
+                    raise
         from dataclasses import replace
         file_key="file:"+str(old).lower()
         with self._library._shortcut_lock, closing(self._library.connect()) as db, db:
-            row=db.execute("SELECT key,name,kind,category,extension,path,target,preview,area,size,modified FROM entries WHERE key=?",(file_key,)).fetchone()
+            exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").fetchone()
+            row=db.execute("SELECT key,name,kind,category,extension,path,target,preview,area,size,modified FROM entries WHERE key=?",(file_key,)).fetchone() if exists else None
             if row:
                 from library import Entry, FILE_TYPES
                 db.execute("DELETE FROM entries WHERE key=?",(file_key,))
@@ -1341,6 +1401,26 @@ class Desktop:
             return self._window.create_confirmation_dialog("关闭文件库", "刷新仍在进行。是否关闭窗口？")
         return True
 
+    def _sync_tray(self):
+        form=self._window.native if self._window else None
+        if form is None or form.IsDisposed:
+            return
+        from System import Action
+        from tray import InboxTray
+
+        def update():
+            if self._preferences.read()["tray_reminders"]:
+                if self._tray is None:
+                    self._tray=InboxTray(form,SCREEN/"IndexDesk.ico",self._organizer.desktop_suggestions)
+            elif self._tray is not None:
+                self._tray.dispose()
+                self._tray=None
+
+        if form.InvokeRequired:
+            form.Invoke(Action(update))
+        else:
+            update()
+
     def run(self, start_hook=None, background=False, launcher=False):
         import webview
         html = (SCREEN / "index.html").read_text(encoding="utf-8")
@@ -1395,12 +1475,14 @@ class Desktop:
                             self.project_attach,self.project_create_and_attach,self.pick_project_directory,
                             self.project_detach,self.open_project_root)
         self._window.expose(self.bento_shell_action,self.bento_project_action,self.bento_archived_projects,self.bento_hidden_apps)
+        self._window.expose(self.bento_library_mutation_access)
         self._window.expose(self.disk_search,self.disk_file_action,self.pick_index_tool,self.configure_index_source)
         self._window.expose(self.asset_status,self.scan_assets,self.asset_search,self.asset_preview)
         if background:
             self._window.events.before_show += lambda: self._chrome.guard_activation(
                 self._window.native,lambda:not self._window.focus)
         self._window.events.shown += self._style_window
+        self._window.events.loaded += self._sync_tray
         self._window.events.closing += self._close
         try:
             webview.start(start_hook, gui="edgechromium", private_mode=True, icon=str(SCREEN / "IndexDesk.ico"))

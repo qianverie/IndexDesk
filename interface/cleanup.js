@@ -295,12 +295,12 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     selectionCount.setAttribute("aria-atomic","true");
     const all=button("选择全部结果",()=>{for(const r of options)selected.add(r.id);draw();});
     const none=button("取消选择",()=>{selected.clear();draw();all.focus();});
-    const verbs=tab==="cache"?[["move","隔离"],["clean","清理"]]:[["restore","恢复"],["purge","永久清除"]];
+    const verbs=tab==="cache"?[["move","隔离"],["clean","移入回收站"]]:[["restore","恢复"],["recycle","移入回收站"]];
     const commands=verbs.map(([action,label])=>{
       const b=button(label,()=>confirmAction(action));
       b.setAttribute("aria-describedby",selectionCount.id);
       if(action==="move")b.classList.add("primary");
-      if(action==="clean" || action==="purge")b.classList.add("clean-danger");
+      if(action==="clean" || action==="recycle")b.classList.add("clean-danger");
       return {action,label,b};
     });
     if(["cache","held"].includes(tab))actions.append(selectionCount,all,none,...commands.map(cmd=>cmd.b));
@@ -311,7 +311,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
       const text="已选 "+selected.size+" 项 · "+bytes;
       if(selectionCount.textContent!==text)selectionCount.textContent=text;
       for(const {action,label,b} of commands){
-        b.textContent=label+"所选 ("+selected.size+")";
+        b.textContent=(action==="clean" || action==="recycle"?"所选项移入回收站":label+"所选")+" ("+selected.size+")";
         b.disabled=!selected.size||action==="restore"&&source.some(r=>r.purging&&selected.has(r.id));
       }
     }
@@ -331,7 +331,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
         b.append(el("strong",name),el("span",amount));
         if(tab==="cache")b.firstElementChild.prepend(el("span",statusNames[row.kind]||"状态未知","clean-file-status"));
         if(row.reason)b.append(el("small",row.reason));
-        if(tab==="held" && (row.purging||row.unavailable))b.append(el("small",row.unavailable?"隔离位置暂不可用，接回磁盘后可重试。":"上次清除中断，可继续清除剩余缓存。"));
+        if(tab==="held" && (row.purging||row.unavailable))b.append(el("small",row.unavailable?"无法确认隔离位置，记录已保留。":"旧清理中断，可复核剩余缓存。"));
         b.append(el("small",row.path,"cleanup-path"));
         line.append(b);
         if(tab==="kept") line.append(button("取消保留",async()=>{await api.cleanup_keep(row.path,row.access,false);cleanupScanSession.invalidate();await load();}));
@@ -416,7 +416,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     }
     search.onkeydown=e=>{if(e.key==="Enter")e.preventDefault();};
     search.oninput=()=>{filter=search.value;draw();};
-    const descriptions={review:"查看用途和项目关联，再决定是否保留。",protect:"已从清理范围排除。打开文件可以查看保护原因。",held:"可以恢复文件；永久清除后才释放磁盘空间。",kept:"你标记的保留项会在每次清理前重新核对。"};
+    const descriptions={review:"查看用途和项目关联，再决定是否保留。",protect:"已从清理范围排除。打开文件可以查看保护原因。",held:"可恢复到原位置，或移入 Windows 回收站。",kept:"你标记的保留项会在每次清理前重新核对。"};
     const top=sectionHeading(titles[tab],descriptions[tab]);
     if(tab==="cache"){
       top.classList.add("clean-scan-summary");
@@ -470,8 +470,9 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     page(blocks,["cache","held"].includes(tab)?actions:null,true);draw();
   }
   function showHeld(row){
-    const notice=row.unavailable?"隔离位置暂不可用。":row.purging?"清除中断，可继续永久清除剩余缓存。":"已隔离，可恢复到原位置。";
-    page([sectionHeading(sourceName(row),notice),fields([[row.group?"缓存目录":"文件名",row.name],["原位置",row.path],["记录的隔离占用",fmt(row.allocated)]])],commandBar(button("返回隔离区",resumeOverview)));
+    const notice=row.unavailable?"无法确认隔离位置，记录已保留。":row.purging?"旧清理中断，可复核剩余缓存。":"已隔离，可恢复到原位置。";
+    page([sectionHeading(sourceName(row),notice),fields([[row.group?"缓存目录":"文件名",row.name],["原位置",row.path],
+      ["隔离位置",row.location||""],["记录的隔离占用",fmt(row.allocated)]])],commandBar(button("返回隔离区",resumeOverview)));
   }
   async function details(item){
     const leave=initialFile?(back ? returnToCaller : ()=>dialog.close()):resumeOverview;
@@ -520,7 +521,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     const ids=files.map(file=>file.id);
     if(!ids.length)return;
     const total=files.reduce((a,r)=>a+(r.allocated||0),0);
-    const label={move:"移入隔离区",clean:"清理并释放空间",restore:"恢复到原位置",purge:"永久清除"}[action];
+    const label={move:"移入隔离区",clean:"移入回收站",restore:"恢复到原位置",recycle:"移入回收站"}[action];
     const review=list();
     const reviewBox=el("details",undefined,"clean-review");
     reviewBox.ontoggle=()=>{
@@ -536,7 +537,8 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
       append();
     };
     reviewBox.append(el("summary","查看完整清单（"+files.length+" 项）"),review);
-    const notes={clean:"将永久清除勾选的缓存。确认后会重新检查占用和保护状态；要保留恢复机会，请返回选择「隔离所选」。",purge:"永久清除后无法通过 IndexDesk 恢复。",move:"文件仍占用磁盘，可在隔离区恢复。",restore:"原位置有同名文件时会跳过。"};
+    const recycleNote="确认后会重新检查保护和占用状态。移入 Windows 回收站的内容仍占用磁盘，回收失败会保留隔离记录。";
+    const notes={clean:recycleNote,recycle:recycleNote,move:"文件仍占用磁盘，可在隔离区恢复。",restore:"原位置有同名文件时会跳过。"};
     const heading=sectionHeading(label,notes[action]);
     const amountSummary=el("strong",files.length+" 项 · "+fmt(total));
     amountSummary.id=panelId+"-amount";
@@ -556,16 +558,16 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
           cleanupScanSession.invalidate();
           const result=await api.cleanup_apply(ids,action);
           const done=result.filter(r=>r.ok),failed=result.filter(r=>!r.ok);
-          const releasedBytes=["purge","clean"].includes(action)?result.reduce((sum,r)=>sum+(r.bytes||0),0):0;
           const doneBytes=done.reduce((sum,r)=>sum+r.bytes,0);
           const heldBytes=failed.reduce((sum,r)=>sum+(r.heldBytes||0),action==="move"?doneBytes:0);
           const requested=new Map(files.map(f=>[f.id,f]));
           const skippedBytes=r=>Math.max(0,(requested.get(r.id)?.allocated||0)-(r.bytes||0));
           const unfinished=failed.reduce((sum,r)=>sum+skippedBytes(r),0);
-          message=label+" "+done.length+" 项 · 本次释放 "+fmt(releasedBytes)+" · 未完成 "+failed.length+" 项";
+          message=label+" "+done.length+" 项 · 未完成 "+failed.length+" 项";
           if(current()){
-            const amounts=[["确认时所选",files.length+" 项 · "+fmt(total)],["本次释放的文件占用",fmt(releasedBytes)],
+            const amounts=[["确认时所选",files.length+" 项 · "+fmt(total)],
               ["所选项仍在隔离区（按记录）",fmt(heldBytes)]];
+            if(action==="clean" || action==="recycle")amounts.push(["已移入回收站",fmt(doneBytes)]);
             if(action==="restore")amounts.push(["已恢复到原位置",fmt(doneBytes)]);
             if(failed.length)amounts.push(["未完成部分（按确认时估算）",fmt(unfinished)]);
             const log=list();
@@ -584,7 +586,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
           cacheSelection.clear();heldSelection.clear();busy=false;host.removeAttribute("data-cleanup-busy");
         }
       });
-    commit.classList.add(["purge","clean"].includes(action)?"clean-danger":"primary");
+    commit.classList.add(["recycle","clean"].includes(action)?"clean-danger":"primary");
     commit.setAttribute("aria-describedby",description);
     page([heading,breakdown,reviewBox],commandBar(amountSummary,button("返回修改",resumeOverview),commit));
   }

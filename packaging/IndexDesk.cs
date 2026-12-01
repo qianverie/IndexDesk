@@ -38,7 +38,7 @@ internal static class Launcher
             if (!File.Exists(entry) || !File.Exists(python))
                 throw new FileNotFoundException("请完整解压 IndexDesk 压缩包，再打开 IndexDesk.exe。");
             var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EverythingFileCatalog");
-            var arguments = new[] { "-B", entry, "--session-hotkeys", "--data-dir", data }.Concat(args);
+            var arguments = new[] { "-B", entry, "--data-dir", data }.Concat(args);
             var settings = new ProcessStartInfo(python, string.Join(" ", arguments.Select(Quote))) {
                 WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true
             };

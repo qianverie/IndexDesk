@@ -2,6 +2,7 @@ import json
 from contextlib import closing
 import os
 from pathlib import Path
+from subprocess import TimeoutExpired
 import sys
 import tempfile
 import time
@@ -10,7 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from organizer import Organizer
-from organizer_fs import RecycleItemMissing, physical
+from organizer_fs import RecycleItemMissing, locked_rename, physical, restore_bin, stamp
 from organizer_rules import defaults
 from projects import Projects
 
@@ -38,6 +39,129 @@ class OrganizerTests(unittest.TestCase):
     def process(self,action):
         g=next(g for g in self.org.scan(action=="duplicate")["proposals"] if g["action"]==action)
         return self.org.apply(g["id"],[i["id"] for i in self.org.detail(g["id"])])
+
+    def operations(self,batch):
+        with closing(self.org.connect()) as db:
+            return [json.loads(row[0]) for row in db.execute("SELECT record FROM operation WHERE batch=? ORDER BY rowid",(batch,))]
+
+    def test_installer_waiting_period_confirmation_and_batch_undo(self):
+        old=[self.file("releases.exe",b"setup"),self.file("driver.msi",b"driver")]
+        for path in old:
+            os.utime(path,(time.time()-8*86400,)*2)
+        fresh=self.file("new.msi",b"waiting")
+        preview=self.org.scan()
+        self.assertEqual([(g["action"],g["count"]) for g in preview["proposals"]],[("installer",2)])
+        self.assertTrue(all(p.exists() for p in (*old,fresh)))
+        batch=self.process("installer")
+        self.assertEqual(batch["done"],2,batch)
+        self.assertEqual(batch["recycledBytes"],11)
+        self.assertTrue(fresh.exists())
+        self.assertTrue(all(not p.exists() for p in old))
+        self.assertEqual(self.org.undo(batch["id"])["undone"],2)
+        self.assertEqual([p.read_bytes() for p in old],[b"setup",b"driver"])
+
+    def test_project_assets_move_and_undo_without_overwriting(self):
+        root=self.inbox.parent/"project";root.mkdir()
+        anchor=root/"scene.blend";anchor.write_bytes(b"original project")
+        self.projects.create_and_attach("星河工程",str(root),str(anchor))
+        (root/".git").mkdir()
+        asset_dir=root/"素材";asset_dir.mkdir()
+        shots=[self.file("星河工程-原图.png",b"shot"),self.file("星河工程-标记.png",b"markers")]
+        existing=asset_dir/shots[0].name
+        existing.write_bytes(b"existing")
+        with self.assertRaises(ValueError):
+            self.org.configure({**self.org.config(),"assetDirectory":"../.."})
+        self.org.configure({**self.org.config(),"assetDirectory":"素材"})
+        batch=self.process("asset")
+        self.assertEqual(batch["done"],2,batch)
+        moved=asset_dir/(shots[0].stem+" (1).png")
+        self.assertEqual(moved.read_bytes(),b"shot")
+        self.assertEqual((asset_dir/shots[1].name).read_bytes(),b"markers")
+        self.assertTrue(all(not p.exists() for p in shots))
+        self.assertEqual(self.org.undo(batch["id"])["undone"],2)
+        self.assertEqual([p.read_bytes() for p in shots],[b"shot",b"markers"])
+        self.assertEqual(list(asset_dir.iterdir()),[existing])
+        self.assertEqual(existing.read_bytes(),b"existing")
+        self.assertEqual(anchor.read_bytes(),b"original project")
+
+    def test_runtime_name_collision_records_each_candidate_before_retry(self):
+        path=self.file("race.txt")
+        attempts=[]
+        def take_first_candidate(src,target,sig):
+            with closing(self.org.connect()) as db:
+                record=json.loads(db.execute("SELECT record FROM operation").fetchone()[0])
+            self.assertEqual(record["final"],str(target))
+            attempts.append(target)
+            if len(attempts)==1:
+                target.write_bytes(b"external")
+            return locked_rename(src,target,sig)
+        with patch("organizer.locked_rename",side_effect=take_first_candidate):
+            batch=self.process("archive")
+        self.assertEqual(batch["done"],1,batch)
+        self.assertEqual([p.name for p in attempts],["race.txt","race (1).txt"])
+        self.assertEqual([p.read_bytes() for p in attempts],[b"external",b"fixture"])
+        self.assertEqual(self.org.undo(batch["id"])["undone"],1)
+        self.assertEqual(path.read_bytes(),b"fixture")
+        self.assertEqual(attempts[0].read_bytes(),b"external")
+
+    def test_exclusive_temp_identity_precedes_copy_and_supports_restart(self):
+        path=self.file("partial.txt")
+        def stop_copy(source,output):
+            with closing(self.org.connect()) as db:
+                op=json.loads(db.execute("SELECT record FROM operation").fetchone()[0])
+            tmp=Path(op["temporary"])
+            self.assertEqual(op["temporaryId"],stamp(tmp)[:2])
+            self.assertEqual(tmp.stat().st_size,0)
+            output.write(source.read(3))
+            raise OSError("simulated interruption")
+        with patch("organizer.same_volume",return_value=False),patch("organizer_fs.shutil.copyfileobj",side_effect=stop_copy):
+            batch=self.process("archive")
+        tmp=Path(self.operations(batch["id"])[0]["temporary"])
+        self.assertEqual(tmp.read_bytes(),b"fix")
+        reopened=Organizer(self.org.data,None,self.projects)
+        result=reopened.undo(batch["id"])
+        self.assertEqual(result["undone"],1,result)
+        self.assertFalse(tmp.exists())
+        self.assertEqual(path.read_bytes(),b"fixture")
+
+    def test_cross_volume_branch_restores_original_before_missing_archive_cleanup(self):
+        path=self.file("missing destination.txt")
+        Path(str(path)+":Zone.Identifier").write_bytes(b"zone sample")
+        with patch("organizer.same_volume",return_value=False):
+            batch=self.process("archive")
+        self.assertEqual(batch["done"],1,batch)
+        dest=Path(self.operations(batch["id"])[0]["final"])
+        self.assertEqual(Path(str(dest)+":Zone.Identifier").read_bytes(),b"zone sample")
+        offline=dest.with_name("offline-sample.txt")
+        dest.rename(offline)
+        first=self.org.undo(batch["id"])
+        self.assertEqual(first["undone"],1,first)
+        self.assertTrue(first["undoable"])
+        self.assertEqual(self.operations(batch["id"])[0]["state"],"cleanup_pending")
+        self.assertEqual(path.read_bytes(),b"fixture")
+        self.assertEqual(Path(str(path)+":Zone.Identifier").read_bytes(),b"zone sample")
+        offline.rename(dest)
+        result=self.org.undo(batch["id"])
+        self.assertFalse(result["undoable"],result)
+        self.assertFalse(dest.exists())
+
+    def test_restore_timeout_rechecks_staged_file_and_continues_batch(self):
+        paths=[self.file(name,b"installer") for name in ("a.exe","b.exe","c.exe")]
+        self.org.configure({**self.org.config(),"installerDays":0})
+        batch=self.process("installer")
+        self.assertEqual(batch["done"],3,batch)
+        parks={Path(op["path"]):Path(op["park"]) for op in self.operations(batch["id"])}
+        def timeout(parked):
+            if parked!=parks[paths[2]]:
+                restore_bin(parked)
+            if parked!=parks[paths[0]]:
+                raise TimeoutExpired("fixture",45)
+        with patch("organizer.restore_bin",side_effect=timeout):
+            first=self.org.undo(batch["id"])
+        self.assertEqual(first["undone"],2,first)
+        self.assertEqual([p.exists() for p in paths],[True,True,False])
+        self.assertTrue(any("超时" in issue["detail"] for issue in first["issues"]))
+        self.assertEqual(self.org.undo(batch["id"])["undone"],3)
 
     def test_move_conflict_resume_and_exact_undo(self):
         p=self.file("下载 甲 [1],a.txt")

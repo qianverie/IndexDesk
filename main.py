@@ -49,12 +49,22 @@ def main():
             return
         from desktop import Desktop
         desktop = Desktop(catalog, library, source)
-        from threading import Thread
+        from threading import Lock, Thread
+        hotkey_lock=Lock()
+        hotkey_thread=None
+        def start_hotkeys():
+            nonlocal hotkey_thread
+            with hotkey_lock:
+                if hotkey_thread and hotkey_thread.is_alive():
+                    return
+                from launcher_hotkey import main as listen_for_keys
+                hotkey_thread=Thread(target=listen_for_keys,args=(data,),name="session-hotkeys",daemon=True)
+                hotkey_thread.start()
+        desktop.start_hotkeys=start_hotkeys
         def start_listener():
             Thread(target=signal.watch, args=(desktop._window, options.launcher), daemon=True).start()
-            if options.session_hotkeys:
-                from launcher_hotkey import main as listen_for_keys
-                Thread(target=listen_for_keys, args=(data,), name="session-hotkeys", daemon=True).start()
+            if options.session_hotkeys or desktop.preferences()["win_key_launcher"]:
+                start_hotkeys()
         desktop.run(start_hook=start_listener,background=options.preload,launcher=options.launcher)
 
 

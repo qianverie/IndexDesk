@@ -2,6 +2,8 @@
 import ctypes as C
 from ctypes import wintypes as W
 from contextlib import contextmanager
+import os
+from pathlib import Path
 from uuid import UUID
 
 P = C.c_void_p
@@ -36,55 +38,30 @@ def apartment():
     finally: ole.CoUninitialize()
 
 
-def recycle(path):
+def recycle(path, *, verify=None):
     from cleanup import win32_path
-    # The Shell progress sink vetoes delete notifications without the recycle flag.
-    with apartment() as ole:
-        op, item = P(), P()
-        callbacks = []
-        status = {"recycled": False}
-        def callback(arguments, fn):
-            callback_type = C.WINFUNCTYPE(HRESULT, P, *arguments)
-            callbacks.append(callback_type(fn))
-        callback([P,P], lambda self,iid,out: _query_sink(self,iid,out))
-        callback([], lambda self: 2)
-        callback([], lambda self: 1)
-        callback([], lambda self: 0)
-        callback([HRESULT], lambda self,hr: 0)
-        for args in ([UINT,P,P],[UINT,P,P,HRESULT,P],[UINT,P,P,P],[UINT,P,P,P,HRESULT,P],
-                     [UINT,P,P,P],[UINT,P,P,P,HRESULT,P]):
-            callback(args,lambda *unused: 0)
-        callback([UINT,P],lambda self,flags,src: 0 if flags & 0x80 else -2147467260)
-        def finished(self, flags, src, hr, dest):
-            status["recycled"]=hr>=0 and bool(dest)
-            return 0
-        callback([UINT,P,HRESULT,P],finished)
-        for args in ([UINT,P,P],[UINT,P,P,P,UINT,HRESULT,P],[UINT,UINT],[],[],[]):
-            callback(args,lambda *unused: 0)
-        table=(P*len(callbacks))(*(C.cast(fn,P) for fn in callbacks))
-        sink=C.pointer(C.cast(table,P))
+    path=Path(path)
+    shell=C.WinDLL("shell32")
+    iid_item=guid("43826D1E-E718-42EE-BC55-A1E261C37BFE")
+    # ITransferSource::RecycleItem targets the Shell bin explicitly.
+    # The operation exposes no permanent deletion or confirmation fallback.
+    with apartment():
+        parent,item,bin_folder,transfer,dest=(P() for _ in range(5))
         try:
-            check(ole.CoCreateInstance(guid("3AD05575-8857-4850-9277-11B85BDB8E09"),None,1,
-                  guid("947AAB5F-0A5C-4C13-B4D6-4BF7836FC9F8"),C.byref(op)))
-            check(C.WinDLL("shell32").SHCreateItemFromParsingName(win32_path(path),None,
-                  guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"),C.byref(item)))
-            check(method(op,5,UINT)(op,0x80000|0x40|0x400|0x10|0x4))
-            check(method(op,18,P,P)(op,item,sink))
-            check(method(op,21)(op))
-            aborted=W.BOOL()
-            check(method(op,22,P)(op,C.byref(aborted)))
-            if aborted or not status["recycled"]: raise OSError("Windows 未确认文件已移入回收站。")
+            for name,out in ((win32_path(path.parent),parent),(win32_path(path),item),
+                             ("shell:RecycleBinFolder",bin_folder)):
+                check(shell.SHCreateItemFromParsingName(name,None,iid_item,C.byref(out)))
+            # IShellItem::BindToHandler(BHID_Transfer, IID_ITransferSource)
+            check(method(parent,3,P,P,P,P)(parent,None,guid("D5E346A1-F753-4932-B403-4574800E2498"),
+                     guid("00ADB003-BDE9-45C6-8E29-D09F9353E108"),C.byref(transfer)))
+            if verify is not None:
+                verify()
+            result=check(method(transfer,8,P,P,UINT,P)(transfer,item,bin_folder,0x80,C.byref(dest)))
+            if result not in (0,0x270008) or not dest or os.path.lexists(win32_path(path)):
+                raise OSError("Windows 未确认项目已移入回收站。")
         finally:
-            release(item); release(op)
-
-
-def _query_sink(self,iid,out):
-    if C.string_at(iid,16) not in (UUID("00000000-0000-0000-C000-000000000046").bytes_le,
-                                   UUID("04B0F1A7-9490-44BC-96E1-4296A31252E2").bytes_le):
-        C.cast(out,C.POINTER(P))[0]=None
-        return -2147467262
-    C.cast(out,C.POINTER(P))[0]=self
-    return 0
+            for obj in (dest,transfer,bin_folder,item,parent):
+                release(obj)
 
 
 class Invoke(C.Structure):

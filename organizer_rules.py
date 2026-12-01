@@ -12,16 +12,13 @@ import time
 import unicodedata
 
 from library import FILE_TYPES, shell_folder
+from cleanup import identity, locked_directories, metadata_handle
+from mutation_policy import name_allowed, path_allowed
 from organizer_fs import full_digest, physical, safe_directory, sample, stamp
 
-BLOCKED = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "appdata", "programdata",
-           "program files", "program files (x86)", "windows", "windowsapps", "$recycle.bin",
-           "system volume information", "steamapps", "wegameapps", "__pycache__"}
-MARKERS = (".git", ".hg", "package.json", "pyproject.toml", "Cargo.toml", "project.godot",
-           "venv", ".venv", "pyvenv.cfg", "App/AppInfo/appinfo.ini", "PortableApps.comLauncher.ini")
 PROJECT_EXT = {"blend","psd","psb","aep","prproj","rpp","kra","kdenlive","sln","uproject","gltf","obj","fbx","ai","fig"}
+ASSET_KINDS = {"图片","视频","音频","文档"}
 VERSION = re.compile(r"(?:[\s_.-]+(?:v(?:er)?[._-]?\d+(?:\.\d+)*|final\d*|最终版?\d*|副本\d*)|[\s_-]*[（(]\d+[）)])+$", re.I)
-INSTALLER = re.compile(r"(?:setup|install(?:er)?|安装包|安装程序)", re.I)
 SAFE_NAME = re.compile(r'^[^<>:"/\\|?*\x00-\x1f]{1,96}$')
 
 
@@ -29,7 +26,8 @@ def defaults():
     return {"inboxes":[str(shell_folder("Desktop", Path.home()/"Desktop")),
                        str(shell_folder("{374DE290-123F-4565-9164-39C4925E467B}", Path.home()/"Downloads"))],
             "archive":str(shell_folder("Personal", Path.home()/"Documents")/"IndexDesk 归档"),
-            "days":7, "exclude":[], "excludeExtensions":[], "mapping":{}}
+            "days":7, "installerDays":7, "installerExtensions":["exe","msi","msix","msixbundle"],
+            "assetDirectory":"_assets", "exclude":[], "excludeExtensions":[], "mapping":{}}
 
 
 def local_path(value):
@@ -41,9 +39,8 @@ def local_path(value):
     return path
 
 
-def protected_directory(path):
-    return any(s.casefold() in BLOCKED or s.lower().startswith(".indexdesk-") for s in path.parts) or any(
-        physical(p / marker).exists() for p in (path,*path.parents) for marker in MARKERS)
+def protected_directory(path, *, project=None):
+    return not path_allowed(path,file=False,project=project)
 
 
 def validate(config):
@@ -59,20 +56,27 @@ def validate(config):
     for path in (*inboxes,archive):
         safe_directory(path)
     days = config.get("days",7)
-    if type(days) is not int or not 0 <= days <= 3650:
+    installer_days = config.get("installerDays",out["installerDays"])
+    if any(type(value) is not int or not 0 <= value <= 3650 for value in (days,installer_days)):
         raise ValueError("等待天数应在 0 到 3650 之间")
+    asset_dir=config.get("assetDirectory",out["assetDirectory"])
+    if not isinstance(asset_dir,str) or not SAFE_NAME.fullmatch(asset_dir) or not name_allowed(asset_dir):
+        raise ValueError("项目素材目录应为单层普通目录名")
     exclude = config.get("exclude",[])
     extensions = config.get("excludeExtensions",[])
+    installers = config.get("installerExtensions",out["installerExtensions"])
     mapping = config.get("mapping",{})
     if not isinstance(exclude,list) or not isinstance(extensions,list) or not isinstance(mapping,dict):
         raise ValueError("排除目录、扩展名或分类映射格式错误")
-    if any(not isinstance(s,str) or not re.fullmatch(r"\.?[\w-]{1,32}",s) for s in extensions):
+    if not isinstance(installers,list) or any(not isinstance(s,str) or not re.fullmatch(r"\.?[\w-]{1,32}",s)
+                                             for s in (*extensions,*installers)):
         raise ValueError("排除后缀格式错误")
     for kind,name in mapping.items():
-        if kind not in set(FILE_TYPES.values())|{"安装包"} or not isinstance(name,str) or not SAFE_NAME.fullmatch(name) or name.endswith((" ",".")) or Path(name).is_reserved() or name.casefold() in BLOCKED:
+        if kind not in set(FILE_TYPES.values())|{"安装包"} or not isinstance(name,str) or not SAFE_NAME.fullmatch(name) or not name_allowed(name):
             raise ValueError("归档分类只能映射到普通目录名称")
     out.update(inboxes=list(map(str,inboxes)), archive=str(archive), days=days, exclude=[str(local_path(p)) for p in exclude],
-               excludeExtensions=sorted({s.lower().lstrip(".") for s in extensions}), mapping=mapping)
+               installerDays=installer_days, installerExtensions=sorted({s.lower().lstrip(".") for s in installers}),
+               assetDirectory=asset_dir,excludeExtensions=sorted({s.lower().lstrip(".") for s in extensions}), mapping=mapping)
     return out
 
 
@@ -84,9 +88,21 @@ def kind_of(path):
     ext = path.suffix.lower()[1:]
     if ext in PROJECT_EXT:
         return ""
-    if ext in {"msi","msix","msixbundle"} or ext=="exe" and INSTALLER.search(path.stem):
-        return "安装包"
     return FILE_TYPES.get(ext,"")
+
+
+def is_installer(path,config):
+    return path.suffix.casefold()[1:] in config["installerExtensions"]
+
+
+def asset_destination(project, config):
+    root=local_path(project["anchor"])
+    target=root/config["assetDirectory"]
+    safe_directory(target)
+    if protected_directory(target,project=root):
+        raise ValueError("工程素材目录已受保护或不可用")
+    with locked_directories(root), metadata_handle(root,directory=True) as handle:
+        return root,target,identity(handle,directory=True)[0][0]
 
 
 def locations(source, root):
@@ -144,6 +160,8 @@ def project_roots(projects, directories):
 def suggestions(files, projects, config, duplicates):
     paths = list(files)
     owners,hints,active,excluded = relations(projects,paths)
+    active_by_id={p["id"]:p for p in active}
+    asset_targets={}
     roots=project_roots(projects,{parent for root in {p.parent for p in paths} for parent in (root,*root.parents)})
     pending, groups, guarded, waiting = {}, {}, 0, 0
     def add(action, title, dest, p, reason, **extra):
@@ -158,6 +176,15 @@ def suggestions(files, projects, config, duplicates):
         folded = ntpath.normcase(str(p))
         if folded in owners:
             guarded += 1
+            continue
+        inside_project=any(parent in roots for parent in p.parents)
+        if is_installer(p,config):
+            if inside_project or any(k==folded for k,_ in excluded):
+                guarded+=1
+            elif files[p][3]/1e9 <= time.time()-config["installerDays"]*86400:
+                add("installer","建议移入回收站","",p,"安装包已超过等待期，确认后移入 Windows 回收站")
+            else:
+                waiting+=1
             continue
         choices = hints.get(folded,[])
         if not choices:
@@ -174,8 +201,19 @@ def suggestions(files, projects, config, duplicates):
         choices = list({pid:(pid,title,reason) for pid,title,reason in choices if (folded,pid) not in excluded}.values())
         if choices:
             for pid,title,reason in choices:
+                if not inside_project and pid in active_by_id and kind_of(p) in ASSET_KINDS:
+                    try:
+                        if pid not in asset_targets:
+                            asset_targets[pid]=asset_destination(active_by_id[pid],config)
+                        root,dest,root_id=asset_targets[pid]
+                        if p.is_relative_to(root):
+                            raise ValueError("素材已经在工程内")
+                        add("asset","归位到 "+title,dest,p,reason,project=pid,projectRoot=str(root),projectRootId=root_id)
+                        continue
+                    except (OSError,ValueError):
+                        pass
                 add("link","关联到 "+title,title,p,reason,project=pid)
-        elif any(parent in roots for parent in p.parents):
+        elif inside_project:
             guarded+=1
         elif files[p][3]/1e9 <= time.time()-config["days"]*86400 and not any(k==folded for k,_ in excluded):
             pending[p]=files[p]
@@ -229,5 +267,6 @@ def suggestions(files, projects, config, duplicates):
         group["items"].sort(key=lambda row:row["path"].casefold())
         group["id"]=key([row["id"] for row in group["items"]])
         ordered.append(group)
-    ordered.sort(key=lambda g:({"link":0,"duplicate":1,"version":2,"archive":3}[g["action"]],g["title"],g["source"]))
+    priority={"asset":0,"link":1,"installer":2,"duplicate":3,"version":4,"archive":5}
+    ordered.sort(key=lambda g:(priority[g["action"]],g["title"],g["source"]))
     return ordered,active,guarded,waiting

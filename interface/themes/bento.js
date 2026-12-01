@@ -2243,7 +2243,9 @@ function mountBentoInteractions(root,c,h){
   const app=r=>r.item.kind==="应用";
   const target=r=>project(r)?r.item.id||r.item.target:r.source==="pinnedPath"?r.item.target:r.source==="disk"?r.item.path:r.item.key;
   const src=r=>project(r)?"project":["disk","pinnedPath"].includes(r.source)?r.source:"library";
-  const shell=(r,action,value)=>c.api().bento_shell_action(action,src(r),target(r),r.item.access||null,value||"");
+  const shell=(r,action,value,identity=r.item.mutationAccess)=>c.api().bento_shell_action(action,src(r),target(r),r.item.access||null,value||"",identity||null);
+  const mutableFile=r=>!app(r)&&!r.item.folder&&(r.source==="disk"?Boolean(r.item.mutationAccess):r.item.kind==="文件");
+  const mutationAccess=r=>r.source==="disk"?r.item.mutationAccess:c.api().bento_library_mutation_access(target(r));
   async function ask(title,body,accept,value){
     const d=el("dialog","b31-prompt"),label=el("h3",null,title),note=el("p",null,body),row=el("footer");
     const cancel=btn("取消",()=>finish(null)),ok=btn(accept,()=>finish(input?input.value:true),"primary");
@@ -2261,14 +2263,16 @@ function mountBentoInteractions(root,c,h){
     await c.api().bento_project_action(target(r),action,value||"");closeSurfaces();h.refresh();
   }
   async function rename(r){
+    const identity=project(r)?null:await mutationAccess(r);
     const name=await ask(project(r)?"重命名项目":"重命名文件",project(r)?"仅更改文件库中的项目名称。":r.item.path,"保存",r.item.name);
     if(!name||name===r.item.name)return;
     if(project(r))await projectAction(r,"rename",name);
-    else{await shell(r,"rename",name);closeSurfaces();h.refresh();}
+    else{await shell(r,"rename",name,identity);closeSurfaces();h.refresh();}
   }
   async function recycle(r){
+    const identity=await mutationAccess(r);
     if(!await ask("移入回收站",r.item.path,"移入回收站"))return;
-    await shell(r,"recycle");closeSurfaces();h.refresh();c.notify("已移入 Windows 回收站");
+    await shell(r,"recycle","",identity);closeSurfaces();h.refresh();c.notify("已移入 Windows 回收站");
   }
   async function hide(r){
     const keys=[...new Set([...(appPrefs().hidden_apps||[]),r.item.key])];
@@ -2294,7 +2298,7 @@ function mountBentoInteractions(root,c,h){
       entry("unpin","取消固定","apps",()=>h.toggleLink("path",item.target,null,false)),inspect,native];
     const existing=new Map(h.actions(item,r.source).map(a=>[a[0],entry(a[0],a[1],a[2],()=>h.run(a,r.card,opener))]));
     const get=(id,label)=>({...existing.get(id),id,label});
-    const file=!isApp&&!item.folder&&(r.source==="disk"||item.kind==="文件");
+    const file=mutableFile(r);
     return isApp?[get("open","启动"),get("pin",existing.get("pin")?.label||"固定"),get("locate","目录"),entry("hide","隐藏","archive",()=>hide(r)),
       ...(canElevate(r)?[entry("elevate","以管理员身份运行","external",()=>shell(r,"elevate"))]:[]),inspect,existing.get("category"),native].filter(Boolean):
       [get("open","打开"),get("locate","定位"),get("copy","复制路径"),file?entry("recycle","回收站","archive",()=>recycle(r)):get("pin","固定"),
@@ -2364,7 +2368,7 @@ function mountBentoInteractions(root,c,h){
       e.preventDefault();e.stopImmediatePropagation();if(drawer.hidden)inspectItem(r,true);else closeDrawer(true);
     }else if(e.key==="ContextMenu"||(e.key==="F10"&&e.shiftKey)){
       e.preventDefault();e.stopImmediatePropagation();const bounds=r.card?.getBoundingClientRect();menu(r,bounds?.left||30,bounds?.bottom||60);
-    }else if(e.key==="F2"&&!e.repeat&&(project(r)||(!app(r)&&!r.item.folder))){e.preventDefault();e.stopImmediatePropagation();safe(()=>rename(r))();}
+    }else if(e.key==="F2"&&!e.repeat&&(project(r)||mutableFile(r))){e.preventDefault();e.stopImmediatePropagation();safe(()=>rename(r))();}
   },{...opts,capture:true});
   async function restoreList(isProject){
     const dialog=el("dialog","b31-prompt"),status=el("p",null,"正在读取…"),list=el("div");

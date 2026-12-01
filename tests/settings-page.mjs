@@ -42,6 +42,7 @@ export async function audit({run,until,click,send,theme}){
   assert.ok(await run(()=>{const d=document.querySelector("#settings"),s=d.querySelector("[value=save]").getBoundingClientRect();
     return d.scrollWidth<=d.clientWidth+1 && s.top>=0 && s.bottom<=innerHeight && d.getBoundingClientRect().width>innerWidth*.8;}));
   await change("#auto-refresh",true);
+  await change("#tray-reminders",true);
   await run(()=>{document.querySelector("#auto-refresh").focus();window.themeHost.summonLauncher();});
   assert.ok(await run(()=>document.querySelector("#settings").open && document.activeElement.id==="auto-refresh"));
   for(const type of ["rawKeyDown","keyUp"])await send("Input.dispatchKeyEvent",{type,key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
@@ -50,6 +51,7 @@ export async function audit({run,until,click,send,theme}){
   assert.equal(await run(()=>window.themeHost.core.state.view.kind),"文件");
   await open();assert.equal((await values())[1],false);
   await change("#auto-refresh",true);
+  await change("#tray-reminders",true);
   await run(()=>{const a=window.pywebview.api;window.savedPreferenceMethod=a.save_preferences;a.save_preferences=async()=>{throw new Error("写入测试失败");};});
   await click(save,false);
   await until(()=>document.querySelector("#settings").open && !document.querySelector("#index-source-error").hidden);
@@ -66,6 +68,8 @@ export async function audit({run,until,click,send,theme}){
   await until(()=>window.themeHost.active==="timeline" && !document.querySelector("#settings").open);
   const prefs=await run(()=>window.pywebview.api.preferences());
   assert.equal(prefs.theme,"timeline");assert.equal(prefs.auto_refresh,true);assert.equal(prefs.win_key_launcher,false);
+  assert.equal(prefs.tray_reminders,true);
+  await run(()=>window.savedPreferenceMethod({tray_reminders:false}));
   console.log("PASS in-page settings from file view, four reachable groups at minimum size, dirty summon and cancel, original focus, failed write retains draft and retry persists changes");
   await theme("classic");
   const retained=await run(async()=>{

@@ -26,7 +26,7 @@ class Preferences:
         except (OSError, ValueError):
             value = {}
         return self._validated(value, {"theme": "bento", "pinned": [], "recent": [], "launch_links": [], "pin_order": [],
-                                       "win_key_launcher": False, "auto_refresh": True})
+                                       "win_key_launcher": False, "auto_refresh": True, "tray_reminders": False})
 
     @staticmethod
     def _validated(value, base):
@@ -60,6 +60,8 @@ class Preferences:
             base["win_key_launcher"] = win_key
         if isinstance(value.get("auto_refresh"), bool):
             base["auto_refresh"] = value["auto_refresh"]
+        if isinstance(value.get("tray_reminders"), bool):
+            base["tray_reminders"] = value["tray_reminders"]
         links = value.get("launch_links")
         if isinstance(links,list):
             base["launch_links"] = [

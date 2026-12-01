@@ -1,17 +1,23 @@
 """Local, review-first inbox proposals and recoverable filesystem operations."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import json
 import msvcrt
 import os
 from pathlib import Path
 import sqlite3
+from subprocess import TimeoutExpired
 import threading
 import time
 import uuid
 
-from organizer_fs import RecycleItemMissing, copy_verified, full_digest, locked_rename, physical, restore_bin, safe_directory, stamp
-from organizer_rules import defaults, key, kind_of, local_path, locations, project_roots, protected_directory, suggestions, validate
+from cleanup import file_exists_error, identity, locked_directories, metadata_handle
+from mutation_policy import name_allowed, require_path
+from organizer_fs import RecycleItemMissing, copy_verified, full_digest, locked_rename, physical, restore_bin, safe_directory, same_volume, stamp, verify_stamp
+from organizer_rules import asset_destination, defaults, is_installer, key, kind_of, local_path, locations, moment, project_roots, protected_directory, suggestions, validate
 from windows_shell import recycle
+
+RECYCLE_ACTIONS={"duplicate","installer"}
+ARCHIVE_ACTIONS={"archive","version"}
 
 
 class Organizer:
@@ -74,11 +80,33 @@ class Organizer:
         roots=[Path(x) for x in config["inboxes"]]
         if p.parent not in roots or (not checked_root and protected_directory(p.parent)) or p.name.startswith((".","~","$")):
             return False
-        if not kind_of(p) or p.suffix[1:].lower() in config["excludeExtensions"]:
+        if not name_allowed(p.name) or not (kind_of(p) or is_installer(p,config)) or p.suffix[1:].lower() in config["excludeExtensions"]:
             return False
         if any(p.is_relative_to(Path(x)) for x in config["exclude"]):
             return False
         return True
+
+    def desktop_suggestions(self):
+        root=Path(defaults()["inboxes"][0])
+        config=self.config()
+        if root not in map(Path,config["inboxes"]) or protected_directory(root):
+            return 0
+        safe_directory(root)
+        paths,_=locations(None,root)
+        kept=self.kept(config["days"])
+        torrent={p.stem.casefold() for p in paths if p.suffix.casefold()==".torrent"}
+        files={}
+        for path in paths:
+            if path.stem.casefold() in torrent or not self.allowed(path,config,checked_root=True):
+                continue
+            if any(parent in kept for parent in (path,*path.parents)):
+                continue
+            try:files[path]=stamp(path,checked_dir=True)
+            except (OSError,ValueError):continue
+        groups,*_=suggestions(files,self.projects,config,False)
+        with closing(self.connect()) as db:
+            ignored={r[0] for r in db.execute("SELECT id FROM dismissed")}
+        return len({r["path"] for group in groups if group["id"] not in ignored for r in group["items"]})
 
     def scan(self, duplicates=False):
         with self.lock:
@@ -162,16 +190,18 @@ class Organizer:
                 active=any(o["state"] not in {"undone","skipped"} for o in ops)
                 batches.append({**dict(batch),"undoable":active,"count":len(ops),
                                 "done":sum(o["state"]=="done" for o in ops),
-                                "archivedBytes":sum(o["size"] for o in ops if o["state"]=="done" and o["action"] in {"archive","version"}),
-                                "recycledBytes":sum(o["size"] for o in ops if o["state"]=="done" and o["action"]=="duplicate"),
-                                "undone":sum(o["state"]=="undone" for o in ops),
-                                "issues":[{"path":o["path"],"detail":o.get("error") or "上次操作中断，可撤销或重试",
+                                "archivedBytes":sum(o["size"] for o in ops if o["state"]=="done" and o["action"] in ARCHIVE_ACTIONS),
+                                "placedBytes":sum(o["size"] for o in ops if o["state"]=="done" and o["action"]=="asset"),
+                                "recycledBytes":sum(o["size"] for o in ops if o["state"]=="done" and o["action"] in RECYCLE_ACTIONS),
+                                "undone":sum(o["state"]=="undone" or bool(o.get("sourceRestored")) for o in ops),
+                                "issues":[{"path":o["path"],"detail":o.get("error") or o.get("undoNotice") or "上次操作中断，可撤销或重试",
                                            "target":o.get("final",""),"temporary":o.get("temporary","")}
-                                          for o in ops if o["state"] not in {"done","undone"}]})
+                                          for o in ops if o["state"] not in {"done","undone"} or o.get("undoNotice")]})
             return batches
 
     def check_item(self, row, config):
         src=Path(row["path"])
+        require_path(src)
         kept=self.kept(config["days"])
         if any(parent in kept for parent in (src,*src.parents)):
             raise ValueError("文件已固定、标记保留或近期使用过，保留原位")
@@ -192,13 +222,13 @@ class Organizer:
     def directory(self, path, op):
         pending=[p for p in [*reversed(path.parents),path] if not physical(p).exists()]
         for p in pending:
-            safe_directory(p.parent)
-            try:physical(p).mkdir()
-            except FileExistsError:pass
-            else:
-                st=physical(p).stat()
-                op["dirs"].append([str(p),st.st_dev,st.st_ino])
-                self.save(op)
+            with locked_directories(p.parent):
+                try:physical(p).mkdir()
+                except FileExistsError:pass
+                else:
+                    st=physical(p).stat()
+                    op["dirs"].append([str(p),st.st_dev,st.st_ino])
+                    self.save(op)
         safe_directory(path)
 
     def link(self, op, remove=False):
@@ -216,12 +246,40 @@ class Organizer:
                 db.execute("INSERT OR IGNORE INTO member VALUES(?,?,?,'manual',?,?,1)",
                            (*row,op["path"],"在整理台确认关联",marker))
 
-    @staticmethod
-    def available(path):
-        for suffix in range(10000):
-            trial=path if suffix==0 else path.with_name(f"{path.stem} ({suffix}){path.suffix}")
-            if not os.path.lexists(physical(trial)):return trial
+    def publish(self,op,source,signature,original):
+        project=Path(op["projectRoot"]) if op["action"]=="asset" else None
+        for number in range(10000):
+            target=original if not number else original.with_name(f"{original.stem} ({number}){original.suffix}")
+            with locked_directories(target.parent):
+                require_path(target,project=project)
+                op["final"]=str(target)
+                self.save(op,"publishing")
+                try:
+                    locked_rename(source,target,signature)
+                except OSError as error:
+                    if not file_exists_error(error):raise
+                else:
+                    op["published"]=True
+                    self.save(op)
+                    return
         raise ValueError("目标目录同名文件过多")
+
+    def copy(self,op,src,tmp,signature,field):
+        def record_identity(created):
+            op[field]=created
+            self.save(op)
+        return copy_verified(src,tmp,signature,op["digest"],record_identity)
+
+    @staticmethod
+    def recycle_verified(path,signature,*,partial=False):
+        def verify():
+            current=stamp(path)
+            if (current[:2] if partial else current)!=signature:
+                raise ValueError("待回收的文件已发生变化")
+            with metadata_handle(path) as handle:
+                verify_stamp(handle,current)
+        with locked_directories(path.parent):
+            recycle(str(path),verify=verify)
 
     def execute(self, op, config):
         src=self.check_item(op,config)
@@ -235,33 +293,49 @@ class Organizer:
             raise ValueError("副本内容已变化")
         op["digest"]=digest
         op["park"]=str(src.with_name(".indexdesk-"+op["id"]+src.suffix))
-        if op["action"]!="duplicate":
-            dest=Path(op["dest"])
-            if protected_directory(dest) or any(dest.is_relative_to(Path(x)) for x in config["exclude"]):
-                raise ValueError("目标目录已受保护")
-            self.directory(dest,op)
-            final=self.available(dest/src.name)
-            op.update(final=str(final),cross=physical(src).stat().st_dev!=physical(dest).stat().st_dev)
+        if op["action"] not in RECYCLE_ACTIONS:
+            self.archive(op,src,config)
             if not op["cross"]:
-                self.save(op,"publishing")
-                locked_rename(src,final,op["sig"])
                 self.save(op,"done")
                 return
-            temp=final.with_name(".indexdesk-copy-"+op["id"]+".tmp")
-            op["temporary"]=str(temp)
-            self.save(op,"copying")
-            copied=copy_verified(src,temp,op["sig"],digest)
-            op["copySig"]=copied
-            self.save(op,"publishing")
-            locked_rename(temp,final,copied)
         # Park the verified object before contacting Shell. A crash can always be
         # distinguished from a new user file created at the old name.
-        self.check_item(op,config)
-        self.save(op,"parking")
-        locked_rename(src,Path(op["park"]),op["sig"])
-        self.save(op,"recycling")
-        recycle(op["park"])
+        with locked_directories(src.parent):
+            self.check_item(op,config)
+            self.save(op,"parking")
+            locked_rename(src,Path(op["park"]),op["sig"])
+            self.save(op,"recycling")
+            self.recycle_verified(Path(op["park"]),op["sig"])
         self.save(op,"done")
+
+    def archive(self,op,src,config):
+        dest=Path(op["dest"])
+        project=Path(op["projectRoot"]) if op["action"]=="asset" else None
+        with locked_directories(project) if project else nullcontext():
+            if project:
+                active=next((p for p in self.projects.list() if p["id"]==op["project"]
+                             and moment(p["modified"])>=time.time()-14*86400),None)
+                if active is None:
+                    raise ValueError("工程不再可用或已不活跃")
+                actual,current,root_id=asset_destination(active,config)
+                if actual!=project or current!=dest or root_id!=op["projectRootId"] or src.is_relative_to(project):
+                    raise ValueError("工程位置或素材规则已变化")
+            other_roots=project_roots(self.projects,(dest,*dest.parents))-{project}
+            if protected_directory(dest,project=project) or other_roots or any(dest.is_relative_to(Path(x)) for x in config["exclude"]):
+                raise ValueError("目标目录已受保护")
+            self.directory(dest,op)
+            with locked_directories(dest):
+                final=dest/src.name
+                op.update(cross=not same_volume(src,dest))
+                if not op["cross"]:
+                    self.publish(op,src,op["sig"],final)
+                    return
+                temp=final.with_name(".indexdesk-copy-"+op["id"]+".tmp")
+                op["temporary"]=str(temp)
+                self.save(op,"copying")
+                copied=self.copy(op,src,temp,op["sig"],"temporaryId")
+                op["copySig"]=copied
+                self.publish(op,temp,copied,final)
 
     def apply(self, group, ids):
         if not isinstance(ids,list) or not ids or any(not isinstance(x,str) for x in ids):
@@ -300,54 +374,97 @@ class Organizer:
         if op["state"]=="planned" or "digest" not in op:return
         final=Path(op["final"]) if op.get("final") else None
         parked=Path(op["park"])
+        require_path(src)
+        if project_roots(self.projects,src.parents):
+            raise ValueError("原位置现在属于工程，已保留待核对")
+        project=Path(op["projectRoot"]) if op["action"]=="asset" else None
         safe_directory(src.parent)
-        if final:safe_directory(final.parent)
-        if final and op.get("committed") and not physical(final).exists() and not op.get("undoStarted"):
-            if not physical(src).exists() or op.get("cross"):
-                raise ValueError("归档文件已移动或删除，请先核对："+str(final))
+
         def intact(path,expected):
             if stamp(path)!=expected or full_digest(path)!=op["digest"]:
                 raise ValueError("文件已被编辑或替换，已保留："+str(path))
-        if physical(src).exists():intact(src,op.get("restoreSig",op["sig"]))
-        if final and physical(final).exists():intact(final,op.get("copySig",op["sig"]))
-        op["undoStarted"]=True
-        self.save(op)
+
+        def check_archive(path):
+            require_path(path,project=project)
+            if project_roots(self.projects,path.parents)-{project}:
+                raise ValueError("归档路径现在属于其他工程，已保留待核对")
+            safe_directory(path.parent)
+            if project:
+                with metadata_handle(project,directory=True) as handle:
+                    if identity(handle,directory=True)[0][0]!=op["projectRootId"]:
+                        raise ValueError("工程目录身份已变化，已保留待核对")
+
         if not physical(src).exists():
-            if final and not op["cross"]:
-                if not physical(final).exists():raise ValueError("归档文件已移动或删除："+str(final))
+            if final and not op.get("cross"):
+                check_archive(final)
+                intact(final,op["sig"])
                 locked_rename(final,src,op["sig"])
             else:
                 if not physical(parked).exists():
-                    try:restore_bin(parked)
-                    except RecycleItemMissing:
-                        if not final or not op.get("cross") or not physical(final).exists():raise
-                        # An intact cross-volume archive remains a recovery source even
-                        # if the user has subsequently emptied the system Recycle Bin.
-                        tmp=src.with_name(".indexdesk-restore-"+op["id"]+".tmp")
-                        if not physical(tmp).exists():
-                            restored=copy_verified(final,tmp,op["copySig"],op["digest"])
-                        else:
-                            restored=stamp(tmp)
-                            if full_digest(tmp)!=op["digest"]:
-                                raise ValueError("还原临时副本需复核："+str(tmp))
-                        op["restoreSig"]=restored
+                    try:
+                        with locked_directories(src.parent):
+                            restore_bin(parked)
+                    except TimeoutExpired as error:
+                        op["undoNotice"]="等待 Windows 回收站恢复超时，已重新核对文件位置"
                         self.save(op)
-                        locked_rename(tmp,src,restored)
+                        if not physical(parked).exists() and not physical(src).exists():
+                            raise ValueError(op["undoNotice"]+"，可重试") from error
+                    except RecycleItemMissing:
+                        if not final or not op.get("copySig"):
+                            raise
+                        check_archive(final)
+                        intact(final,op["copySig"])
+                        self.restore_from_copy(op,src,final)
                 if not physical(src).exists():
                     intact(parked,op["sig"])
                     locked_rename(parked,src,op["sig"])
         intact(src,op.get("restoreSig",op["sig"]))
+        op["sourceRestored"]=True
+        self.save(op)
+
         if final and op.get("cross") and op.get("copySig"):
+            check_archive(final)
             undo_park=final.with_name(".indexdesk-undo-"+op["id"]+final.suffix)
-            if physical(final).exists():locked_rename(final,undo_park,op["copySig"])
             if physical(undo_park).exists():
                 intact(undo_park,op["copySig"])
-                recycle(str(undo_park))
-        if op.get("temporary") and physical(tmp:=Path(op["temporary"])).exists():
-            if not op.get("copySig"):
-                raise ValueError("原件安全，未完成的临时副本需复核："+str(tmp))
-            intact(tmp,op["copySig"])
-            recycle(str(tmp))
+            elif physical(final).exists():
+                intact(final,op["copySig"])
+                locked_rename(final,undo_park,op["copySig"])
+            elif not op.get("copyCleanupDone") and (op.get("published") or op.get("committed")):
+                raise ValueError("原件已恢复；归档副本暂不可用，待核对："+str(final))
+            if physical(undo_park).exists():
+                self.recycle_verified(undo_park,op["copySig"])
+                op["copyCleanupDone"]=True
+                self.save(op)
+
+        if op.get("temporary"):
+            tmp=Path(op["temporary"])
+            if physical(tmp).exists():
+                require_path(tmp,project=project,internal=True)
+                if op.get("temporaryId"):
+                    self.recycle_verified(tmp,op["temporaryId"],partial=True)
+                elif op.get("copySig"):
+                    intact(tmp,op["copySig"])
+                    self.recycle_verified(tmp,op["copySig"])
+                else:
+                    raise ValueError("原件安全，无法核实临时副本的身份："+str(tmp))
+
+    def restore_from_copy(self,op,src,final):
+        tmp=src.with_name(".indexdesk-restore-"+op["id"]+".tmp")
+        if physical(tmp).exists():
+            current=stamp(tmp)
+            if full_digest(tmp)==op["digest"] and (current==op.get("restoreSig") or current[:2]==op.get("restoreTemporaryId")):
+                restored=current
+            elif current[:2]==op.get("restoreTemporaryId"):
+                self.recycle_verified(tmp,op["restoreTemporaryId"],partial=True)
+                restored=self.copy(op,final,tmp,op["copySig"],"restoreTemporaryId")
+            else:
+                raise ValueError("无法核实还原临时副本的身份："+str(tmp))
+        else:
+            restored=self.copy(op,final,tmp,op["copySig"],"restoreTemporaryId")
+        op["restoreSig"]=restored
+        self.save(op)
+        locked_rename(tmp,src,restored)
 
     def undo(self, batch):
         with self.writer(), closing(self.connect()) as db:
@@ -360,15 +477,18 @@ class Organizer:
                     for directory,dev,ino in reversed(op["dirs"]):
                         p=Path(directory)
                         try:
-                            safe_directory(p)
-                            st=physical(p).stat()
-                            if (st.st_dev,st.st_ino)==(dev,ino):physical(p).rmdir()
-                        except OSError:pass  # User-created contents always stay.
+                            project=Path(op["projectRoot"]) if op["action"]=="asset" else None
+                            require_path(p,project=project,file=False)
+                            with locked_directories(p.parent):
+                                safe_directory(p)
+                                st=physical(p).stat()
+                                if (st.st_dev,st.st_ino)==(dev,ino):physical(p).rmdir()
+                        except (OSError,ValueError):pass  # User-created contents always stay.
                     op.pop("error",None)
                     self.save(op,"undone")
-                except (ValueError,OSError,RuntimeError,sqlite3.Error) as error:
+                except (ValueError,OSError,RuntimeError,sqlite3.Error,TimeoutExpired) as error:
                     op["error"]=str(error)
-                    self.save(op,"conflict")
+                    self.save(op,"cleanup_pending" if op.get("sourceRestored") else "conflict")
             self.snapshot=None
             return next(b for b in self.history() if b["id"]==batch)
 

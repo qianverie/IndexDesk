@@ -566,7 +566,8 @@ const settingsDialog = id("settings");
 
 function settingsValues(){
   return {source:id("source").value,tool:draftIndexTool,auto_refresh:id("auto-refresh").checked,
-          win_key_launcher:id("win-key-launcher").checked,bento_motion:id("bento-motion").value,theme:id("settings-theme").value};
+          win_key_launcher:id("win-key-launcher").checked,tray_reminders:id("tray-reminders").checked,
+          bento_motion:id("bento-motion").value,theme:id("settings-theme").value};
 }
 function releaseSettingsPage(restoreFocus){
   if(settingsDialog.slot){
@@ -637,6 +638,7 @@ function showSettings(opener) {
   id("source").value = state.source;
   id("auto-refresh").checked = window.themeHost?.core.prefs().auto_refresh !== false;
   id("win-key-launcher").checked = window.themeHost?.core.prefs().win_key_launcher === true;
+  id("tray-reminders").checked = window.themeHost?.core.prefs().tray_reminders === true;
   const host=window.themeHost;
   id("settings-theme").replaceChildren(...host.availableThemes().map(([key,label])=>new Option(label,key)));
   id("settings-theme").value=host.active;
@@ -747,7 +749,7 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   const values=settingsValues(),host=window.themeHost;
   const newSource=values.source!==state.source || values.tool!==(state.data?.indexTool || "");
   const changes={};
-  for(const key of ["auto_refresh","win_key_launcher","theme","bento_motion"]){
+  for(const key of ["auto_refresh","win_key_launcher","tray_reminders","theme","bento_motion"]){
     if(values[key]!==initialSettings[key])changes[key]=values[key];
   }
   savingSettings=true;

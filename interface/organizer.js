@@ -15,8 +15,8 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     while (value >= 1024 && i<u.length-1) {value/=1024; i++;}
     return value.toLocaleString("zh-CN",{maximumFractionDigits:1})+" "+u[i];
   };
-  const labels = {link:"项目归属",duplicate:"相同副本",version:"相似版本",archive:"按月归档"};
-  const verbs = {link:"确认关联",duplicate:"移入回收站",version:"归档所选版本",archive:"归档所选文件"};
+  const labels = {asset:"工程素材",link:"项目归属",installer:"旧安装包",duplicate:"相同副本",version:"相似版本",archive:"按月归档"};
+  const verbs = {asset:"归位所选素材",link:"确认关联",installer:"移入回收站",duplicate:"移入回收站",version:"归档所选版本",archive:"归档所选文件"};
   function node(tag, cls, text) {
     const el = document.createElement(tag);
     if(cls) el.className=cls;
@@ -56,6 +56,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   }
   function destination(g) {
     if(g.action==="duplicate")return "保留 "+g.dest;
+    if(g.action==="installer")return "确认后移入 Windows 回收站。可从整理记录撤销本批。";
     if(g.action==="link")return "关联到 "+g.dest+" · 文件留在原处";
     return "移至 "+g.dest;
   }
@@ -64,6 +65,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     const {body,foot}=drawer(batch.title);
     body.append(node("p","",batch.done+" 项已处理 · "+batch.undone+" 项已撤销"));
     if(batch.archivedBytes)body.append(node("p","","已归档 "+sizes(batch.archivedBytes)));
+    if(batch.placedBytes)body.append(node("p","","已归位 "+sizes(batch.placedBytes)));
     if(batch.recycledBytes)body.append(node("p","","移入回收站 "+sizes(batch.recycledBytes)+"，仍占用磁盘空间。"));
     for(const issue of batch.issues){
       const box=node("article","org-line");
@@ -146,6 +148,9 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     const archive=textField("归档根目录",cfg.archive);
     form.append(button("选择归档位置…",async()=>{const p=await api().organizer_choose_folder();if(p)archive.value=p;}));
     const days=textField("文件至少保留多少天再建议归档",cfg.days);days.type="number";days.min="0";days.max="3650";
+    const installerDays=textField("安装包至少保留多少天再建议回收",cfg.installerDays);installerDays.type="number";installerDays.min="0";installerDays.max="3650";
+    const installers=textField("安装包后缀（空格分隔）",cfg.installerExtensions.join(" "));
+    const assetDirectory=textField("工程素材子目录名",cfg.assetDirectory);
     const skip=textField("保留原位的目录或文件（每行一项）",cfg.exclude.join("\n"),true);
     const ext=textField("跳过的后缀（空格分隔）",cfg.excludeExtensions.join(" "));
     const map=textField("自定义分类目录（每行一项，如 图片=照片）",
@@ -153,6 +158,8 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     const lines=s=>s.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
     foot.append(button("取消",close),button("保存规则",async()=>{
       draft.inboxes=lines(inboxes.value);draft.archive=archive.value.trim();draft.days=Number(days.value);
+      draft.installerDays=Number(installerDays.value);draft.installerExtensions=installers.value.split(/[\s,，]+/).filter(Boolean);
+      draft.assetDirectory=assetDirectory.value.trim();
       draft.exclude=lines(skip.value);draft.excludeExtensions=ext.value.split(/[\s,，]+/).filter(Boolean);
       draft.mapping={};
       for(const line of lines(map.value)){const at=line.indexOf("=");if(at<=0)throw Error("分类映射格式应为 图片=照片");draft.mapping[line.slice(0,at).trim()]=line.slice(at+1).trim();}

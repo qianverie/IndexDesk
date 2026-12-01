@@ -131,7 +131,7 @@ def excluded(path):
 
 
 def local_path(path):
-    return len(path) > 2 and path[1:3] == ":\\"
+    return isinstance(path,str) and re.match(r"^[A-Za-z]:\\",path) is not None
 
 
 def search_input(value, keyword_limit):

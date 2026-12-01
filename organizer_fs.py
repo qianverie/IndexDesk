@@ -5,18 +5,22 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import time
 
-from cleanup import BAD_ATTR, SKIP_ATTR, identity, metadata_handle, rename_object, win32_path
+from cleanup import BAD_ATTR, SKIP_ATTR, identity, locked_directories, metadata_handle, rename_object, win32_path
 
 kernel = ct.WinDLL("kernel32", use_last_error=True)
-kernel.CopyFileW.argtypes = [wt.LPCWSTR, wt.LPCWSTR, wt.BOOL]
 INVALID = wt.HANDLE(-1).value
 
 
 def physical(path):
     return Path(win32_path(path))
+
+
+def same_volume(src,dest):
+    return physical(src).stat().st_dev==physical(dest).stat().st_dev
 
 
 def safe_directory(path):
@@ -34,7 +38,7 @@ def stamp(path, checked_dir=False):
     if not checked_dir:safe_directory(path.parent)
     real=physical(path)
     info = real.lstat()
-    if not real.is_file() or info.st_nlink != 1 or info.st_file_attributes & (SKIP_ATTR | 2):
+    if not real.is_file() or info.st_nlink != 1 or info.st_file_attributes & (SKIP_ATTR | 2) or not info.st_ino:
         raise ValueError("链接、隐藏、只读或特殊文件已受保护")
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
 
@@ -94,27 +98,49 @@ def sample(path):
 
 
 def locked_rename(path, target, expected):
-    safe_directory(target.parent)
-    if stamp(path) != expected:
-        raise ValueError("文件已被替换或编辑")
-    with metadata_handle(path, exclusive=True) as handle:
-        native, _ = identity(handle)
-        # FILE_ID_INFO contains the volume serial and the little-endian file ID.
-        ident = bytes.fromhex(native[0])
-        write_ns = (int.from_bytes(bytes.fromhex(native[1]), "little") - 116444736000000000) * 100
-        if int.from_bytes(ident[8:], "little") != expected[1] or native[2] != expected[2] or write_ns != expected[3]:
-            raise ValueError("打开文件期间内容或身份发生变化")
-        rename_object(handle, target)
+    with locked_directories(path.parent,target.parent):
+        if stamp(path,checked_dir=True) != expected:
+            raise ValueError("文件已被替换或编辑")
+        with metadata_handle(path, exclusive=True) as handle:
+            verify_stamp(handle,expected)
+            rename_object(handle, target)
 
 
-def copy_verified(src, temporary, expected, digest):
-    if not kernel.CopyFileW(long_name(src), long_name(temporary), True):
-        raise ct.WinError(ct.get_last_error())
-    with open(long_name(temporary), "r+b") as copied:
-        os.fsync(copied.fileno())
-    if full_digest(temporary) != digest or stamp(src) != expected or full_digest(src) != digest:
-        raise ValueError("完整内容或附加数据流校验失败，原文件已保留")
-    return stamp(temporary)
+def verify_stamp(handle, expected):
+    native, _ = identity(handle)
+    ident = bytes.fromhex(native[0])
+    write_ns = (int.from_bytes(bytes.fromhex(native[1]), "little") - 116444736000000000) * 100
+    if int.from_bytes(ident[8:],"little")!=expected[1] or native[2]!=expected[2] or write_ns!=expected[3]:
+        raise ValueError("打开文件期间内容或身份发生变化")
+
+
+def copy_verified(src, temporary, expected, digest, record_identity):
+    with locked_directories(src.parent,temporary.parent), metadata_handle(src,reserve_name=True):
+        if stamp(src)!=expected:
+            raise ValueError("原文件已变化")
+        names=streams(src)
+        original=physical(src).stat()
+        with open(long_name(temporary), "xb") as copied:
+            created=stamp(temporary)[:2]
+            record_identity(created)
+            with open(long_name(src), "rb") as stream:
+                shutil.copyfileobj(stream,copied)
+            copied.flush()
+            os.fsync(copied.fileno())
+            for name in names:
+                if not name:
+                    continue
+                with open(long_name(src)+name,"rb") as stream, open(long_name(temporary)+name,"xb") as output:
+                    shutil.copyfileobj(stream,output)
+                    output.flush()
+                    os.fsync(output.fileno())
+        with metadata_handle(temporary,reserve_name=True):
+            if stamp(temporary)[:2]!=created:
+                raise ValueError("临时文件已被替换")
+            os.utime(physical(temporary), ns=(original.st_atime_ns, original.st_mtime_ns))
+            if full_digest(temporary) != digest or stamp(src) != expected or full_digest(src) != digest:
+                raise ValueError("完整内容和附加数据流校验失败，原文件已保留")
+            return stamp(temporary)
 
 
 class RecycleItemMissing(ValueError):

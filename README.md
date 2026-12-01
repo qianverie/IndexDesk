@@ -12,13 +12,13 @@ IndexDesk 是基于 Everything 的 Windows 桌面文件库。它在本机索引�
 
 1. 安装 Python 3.12、Microsoft Edge WebView2 Runtime 和 Everything，并启动 Everything。
 2. 从 [voidtools 官方下载页](https://www.voidtools.com/downloads/) 获取并解压 Everything 命令行工具，在「索引设置」中选择 `es.exe` 并保存。也可将它放入数据目录或 PATH 供自动查找。
-3. 将仓库放在希望长期保留的位置，在该目录打开 PowerShell 并运行开发版安装脚本。脚本会创建项目专用的 Python 环境，安装依赖，添加当前用户的开始菜单和登录热键入口。
+3. 将仓库放在希望长期保留的位置，在该目录打开 PowerShell 并运行开发版安装脚本。脚本会创建项目专用的 Python 环境，安装依赖，添加当前用户的开始菜单入口。
 
 ```powershell
 .\安装开发版.ps1
 ```
 
-从开始菜单打开 IndexDesk，或按 `Ctrl+Alt+I` 呼出便当盒。首次创建文件库需要等待索引完成。要用单独的 Win 键打开启动台，在「索引设置」中勾选「单按 Win 呼出 IndexDesk」。已有主题与固定项沿用原设置。
+从开始菜单打开 IndexDesk。首次创建文件库需要等待索引完成。需要在 Windows 登录后使用 `Ctrl+Alt+I` 时，可显式运行 `.\安装开发版.ps1 -EnableStartupHotkeys`；仅在应用运行期间使用可指定 `--session-hotkeys`。要用单独的 Win 键打开启动台，在「索引设置」中勾选「单按 Win 呼出 IndexDesk」。同一位置可开启系统托盘提醒，关闭窗口时保留托盘图标，通过右键菜单退出。
 
 双击 `启动.cmd` 也会使用项目的虚拟环境。命令行可指定 ES 工具的位置。
 

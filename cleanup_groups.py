@@ -1,13 +1,14 @@
 """Move a complete, identified cache generation and purge only its recorded objects."""
 import ctypes as ct
-import json
 import os
 from pathlib import Path
 import struct
 import zlib
 
-from cleanup import BAD_ATTR, SKIP_ATTR, check, identity, kernel, metadata_handle, plain_stream, rename_object
+from cleanup import BAD_ATTR, SKIP_ATTR, check, identity, kernel, locked_directories, metadata_handle, plain_stream, rename_object
 from cleanup_group_sources import INDEX_HEADERS, SIMPLE_MAGIC
+from mutation_policy import require_path
+from windows_shell import recycle
 from ctypes import wintypes as wt
 
 kernel.ReadFile.argtypes=[wt.HANDLE,ct.c_void_p,wt.DWORD,ct.POINTER(wt.DWORD),ct.c_void_p]
@@ -60,6 +61,7 @@ def check_path(path):
 def guard(root, source, ctx):
     if not source:
         raise ValueError("原缓存来源无法核实")
+    require_path(root,cache=True,file=False)
     mapping,kept,history,running=ctx
     processes={exe.casefold() for exe in (source.get("executable"),*source.get("executables",())) if exe}
     if not processes or running is None:
@@ -98,10 +100,11 @@ def snapshot(location, original, member, root_handle, expected=None, layout=None
                 if s.st_file_attributes & SKIP_ATTR:
                     raise ValueError("含有链接、脱机或受保护属性的成员")
                 directory=entry.is_dir(follow_symlinks=False)
+                require_path(original/rel,cache=True,file=not directory)
                 if expected is not None:
                     if rel not in expected["dirs" if directory else "files"]:
                         raise ValueError("隔离区中出现了未记录的成员")
-                elif not member(original,original/rel,directory):
+                if member is not None and not member(original,original/rel,directory):
                     raise ValueError("目录包含未识别的内容，已保护整组")
                 is_marker=layout and Path(rel)==Path(layout.marker)
                 compiled=layout and layout.format=="compiled" and not directory
@@ -173,7 +176,7 @@ class CacheGroups:
         guard(root,source,self.engine.context())
         check_path(root)
         rules=self.engine.sources()
-        with metadata_handle(root,exclusive=True,directory=True) as handle:
+        with locked_directories(root.parent), metadata_handle(root,exclusive=True,directory=True) as handle:
             current=snapshot(root,root,rules.group_member,handle,layout=rules.groups.cache_layout(root))
             validate_manifest(current,expected)
             allocated=bytes_used(current)
@@ -193,57 +196,32 @@ class CacheGroups:
                 raise
         return allocated
 
-    def finish(self,db,key,root,location,expected,action):
-        if expected.get("version")!=1 or len(key)!=32 or any(c not in "0123456789abcdef" for c in key):
+    def finish(self,root,location,expected,action):
+        if expected.get("version")!=1 or expected.get("state") not in {"ready","purging"}:
             raise ValueError("隔离记录无法核实")
-        check_path(location)
-        with metadata_handle(location,exclusive=True,directory=True) as root_handle:
-            partial=action=="purge" and expected["state"]=="purging"
-            layout=self.engine.sources().groups.cache_layout(root) if action=="purge" else None
-            compiled=layout is not None and layout.format=="compiled"
-            actual=snapshot(location,root,None,root_handle,expected,layout=layout if compiled else None,partial=partial)
+        source=self.engine.sources().group_source(root)
+        require_path(root,cache=bool(source),file=False)
+        check_path(root)
+        partial=expected["state"]=="purging"
+        if partial and action=="restore":
+            raise ValueError("旧清理记录缺少成员，无法恢复完整缓存组")
+        layout=self.engine.sources().groups.cache_layout(root) if action=="recycle" else None
+        if action=="recycle":
+            guard(root,source,self.engine.context())
+        member=self.engine.sources().group_member if action=="recycle" else None
+        def verify(handle):
+            actual=snapshot(location,root,member,handle,expected,layout=layout,partial=partial)
             validate_manifest(actual,expected,partial)
-            allocated=bytes_used(actual)
-            if action=="restore":
-                check_path(root)
-                rename_object(root_handle,root)
-                return allocated
-            guard(root,self.engine.sources().group_source(root),self.engine.context())
-            # Commit a durable intent before unlinking. On interruption only missing
-            # recorded members are tolerated; replacements and additions still block.
-            expected["state"]="purging"
-            db.execute("UPDATE vault SET sig=?,size=? WHERE id=?",(json.dumps(expected),allocated,key))
-            db.commit()
-            remaining=allocated
-            try:
-                for relative,record in actual["files"].items():
-                    path=location/relative
-                    with metadata_handle(path,exclusive=True,add_member=1 if compiled else 0) as handle:
-                        sig,amount=identity(handle)
-                        plain_stream(handle,False)
-                        if [*sig,amount]!=record:
-                            raise ValueError("待清除的缓存成员已变化")
-                        if compiled and not compiled_file_matches(handle,path.name.casefold(),sig[2]):
-                            raise ValueError("待清除的文件格式已变化")
-                        self._dispose(handle)
-                    remaining-=amount
-                for relative in sorted((p for p in actual["dirs"] if p),key=lambda name:len(Path(name).parts),reverse=True):
-                    with metadata_handle(location/relative,exclusive=True,directory=True) as handle:
-                        if identity(handle,directory=True)[0][0]!=actual["dirs"][relative]:
-                            raise ValueError("待清除的缓存子目录已变化")
-                        plain_stream(handle,True)
-                        self._dispose(handle)  # Win32 refuses to delete nonempty directories
-                plain_stream(root_handle,True)
-                self._dispose(root_handle)
-            except (OSError,ValueError) as error:
-                db.execute("UPDATE vault SET size=? WHERE id=?",(remaining,key))
-                db.commit()
-                partial=ValueError("清除中断，隔离区保留了尚未处理的内容。"+str(error))
-                partial.released=allocated-remaining
-                raise partial from error
-            return allocated
-
-    @staticmethod
-    def _dispose(handle):
-        flag=ct.c_ubyte(1)
-        check(kernel.SetFileInformationByHandle(handle,4,ct.byref(flag),1))
+            return bytes_used(actual)
+        def verify_before_recycle():
+            guard(root,source,self.engine.context())
+            with metadata_handle(location,directory=True) as handle:
+                verify(handle)
+        with locked_directories(location.parent):
+            with metadata_handle(location,exclusive=True,directory=True) as handle:
+                allocated=verify(handle)
+                if action=="restore":
+                    rename_object(handle,root)
+                    return allocated
+            recycle(location,verify=verify_before_recycle)
+        return allocated

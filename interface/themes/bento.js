@@ -246,7 +246,6 @@ window.themeHost.register("bento",(root,c)=>{
     if(!inHero&&(audioGrant||audioLoading))stopAudio();
     if(inHero)audioUI();
     enhance.navigation();
-    $("[data-home]").classList.toggle("apps-available",Boolean(s.data?.appsReady && c.total()));
     $("[data-app-tips]").hidden=!setup;
     $("[data-index-tips]").hidden=setup;
     searchField.placeholder=setup?"搜索应用名称或拼音":"搜索应用、文件、项目或路径";
@@ -588,8 +587,6 @@ window.themeHost.register("bento",(root,c)=>{
   let expandedLauncher=false;
   const launcherEvents=new AbortController();
   const drawLauncher=renderAfterPointerRelease($("[data-apps]"),renderLauncher,()=>home,launcherEvents.signal);
-  const spaciousHome=matchMedia("(min-width: 1080px) and (min-height: 740px)");
-  spaciousHome.addEventListener("change",drawLauncher,{signal:launcherEvents.signal});
   $("[data-expand-apps]").onclick=()=>{expandedLauncher=!expandedLauncher;drawLauncher();};
   function launchSubtitle(item,peers){
     if(peers.length<2)return "";
@@ -604,6 +601,7 @@ window.themeHost.register("bento",(root,c)=>{
   function renderLauncher(){
     const grid=$("[data-apps]"), groups=homeLayout || launcherGroups();
     const entries=groups.flatMap(([,items])=>items);
+    $("[data-home]").classList.toggle("apps-available",entries.length>0);
     const names=new Map();
     for(const item of entries){
       const name=item.name.toLocaleLowerCase();
@@ -611,11 +609,12 @@ window.themeHost.register("bento",(root,c)=>{
       names.get(name).push(item);
     }
     const focused=grid.contains(root.getRootNode().activeElement)?root.getRootNode().activeElement:null;
-    const focusMore=grid.contains(root.getRootNode().activeElement)&&root.getRootNode().activeElement.hasAttribute("data-expand-apps");
     const focusKey=focused?.closest("[data-launch-entry]")?.dataset.launchEntry;
     const moreApps=$("[data-expand-apps]");
+    const focusMore=root.getRootNode().activeElement===moreApps;
     const limit=9;
     moreApps.hidden=entries.length<=limit;
+    if(moreApps.hidden)expandedLauncher=false;
     moreApps.setAttribute("aria-expanded",String(expandedLauncher));
     moreApps.textContent=expandedLauncher?"收起启动台":"展开其余 "+Math.max(0,entries.length-limit)+" 项";
     grid.classList.toggle("expanded",expandedLauncher);

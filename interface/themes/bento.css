@@ -183,13 +183,13 @@
 .home-utilities{grid-area:6/6/7/10;align-self:center;display:flex;gap:8px;flex-wrap:wrap}
 .home-utilities button{display:flex;align-items:center;justify-content:center;gap:6px;padding:8px 11px;border:1px solid #bdb5a6;border-radius:8px;background:#faf7ed;font:inherit;color:var(--ink)}
 .grid>.apps{grid-area:3/6/6/13}
-.grid>.apps .ag{grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:minmax(44px,1fr);overflow:auto}
+.grid>.apps .ag{grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:max-content;align-content:start}
 @media(max-width:1000px){.home-shortcut{flex-direction:column;gap:3px}.home-utilities{gap:4px}.home-utilities button{padding:5px;font-size:11px}}
 .apps{background:#bbef97}
-.apps .ag{grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-rows:minmax(42px,1fr);min-height:0;gap:7px}
+.apps .ag{gap:7px}
 .apps .app-tile{justify-content:center;gap:5px;background:#ecfadc;border:1.5px solid var(--ink);border-radius:10px;padding:6px 3px}
 .apps .app-tile:hover{background:#fff}
-.launch-tile-target{display:grid;place-items:center;align-content:center;gap:5px;width:100%;height:100%;
+.launch-tile-target{display:grid;place-items:center;align-content:center;gap:5px;width:100%;flex:1;
   min-width:0;padding:0;background:transparent;border:0;color:inherit}
 .launch-tile-target:disabled{opacity:.55}
 .launch-tile-target i svg{width:55%;height:55%}
@@ -322,14 +322,15 @@
 .scope-notice{background:#fffdf6;padding:20px}
 .scope-notice button{margin-top:12px}
 .bento-browser:has(.scope-start) [data-disk-status]{display:none}
-.grid:has(>.first-library:not([hidden])){grid-template: "search setup" auto "shortcuts setup" auto "apps apps" auto / minmax(0,3fr) minmax(240px,2fr);align-content:start}
+.grid:has(>.first-library:not([hidden])){grid-template:"search search" max-content "setup shortcuts" max-content / minmax(0,1fr) minmax(0,1fr);align-content:start}
+.grid.apps-available:has(>.first-library:not([hidden])){grid-template-areas:"search search" "setup shortcuts" "apps apps";grid-template-rows:repeat(3,max-content)}
 .grid:has(>.first-library:not([hidden]))>:not(.first-library,.search,.apps,.home-shortcuts){display:none}
 .grid:has(>.first-library:not([hidden]))>.search{grid-area:search;min-height:190px;gap:18px}
 .grid:has(>.first-library:not([hidden]))>.apps{grid-area:apps}
 .grid:has(>.first-library:not([hidden]))>.home-shortcuts{grid-area:shortcuts}
 .grid:has(>.first-library:not([hidden])) .home-shortcut{min-height:34px}
 .grid:has(>.first-library:not([hidden])):not(.apps-available)>.apps{display:none}
-.grid:has(>.first-library:not([hidden])) .ag{grid-template-columns:repeat(auto-fit,minmax(78px,1fr));grid-auto-rows:minmax(84px,auto)}
+.grid:has(>.first-library:not([hidden])) .ag{grid-template-columns:repeat(auto-fill,minmax(78px,1fr))}
 .search [data-app-tips]{margin-top:12px}
 .first-library{grid-area:setup;align-self:start;min-width:0;padding:clamp(18px,2vw,30px);
   border:2px solid var(--ink);border-radius:16px;background:#fff7d9;box-shadow:4px 4px 0 var(--ink)}
@@ -337,14 +338,16 @@
 .first-library p{margin:0 0 14px;line-height:1.6;overflow-wrap:anywhere}
 .first-library-status{font-size:13px;font-weight:700}
 .first-library>div{display:flex;gap:10px;flex-wrap:wrap}
-@media(max-width:670px){.grid:has(>.first-library:not([hidden])){grid-template:"search" auto "shortcuts" auto "apps" auto "setup" auto / minmax(0,1fr)}}
+@media(width < 900px){
+  .grid:has(>.first-library:not([hidden])){grid-template:"search" max-content "setup" max-content "shortcuts" max-content / minmax(0,1fr)}
+  .grid.apps-available:has(>.first-library:not([hidden])){grid-template-areas:"search" "setup" "apps" "shortcuts";grid-template-rows:repeat(4,max-content)}
+}
 
 .t.disk{color:var(--ink);text-align:left;cursor:pointer;font:inherit}
 .disk-heading{display:flex;align-items:center;gap:7px;width:100%;font-size:14px}
 .disk-heading svg{width:16px;height:16px}.disk-heading span{margin-left:auto}
 .disk [data-storage-free]{font-size:12px}.disk .lg{margin-top:6px}
 .disk .bar{display:flex;width:100%}.disk .bar i{min-width:0;border:0}
-.grid>.apps .ag{align-content:start;grid-auto-rows:auto}
 .apps .launch-heading{grid-column:1/-1;margin:2px 0 0;text-align:left;font-size:12px}
 .apps .launch-empty{grid-column:1/-1;justify-self:start}
 .apps .app-tile{min-width:0;min-height:64px}
@@ -482,13 +485,12 @@
 .bento31{--ink:#141412;--paper:#f4efe1;--tray:#fffdf7;--tray2:#f6f1e4;--line:#e2dccb;--y:#ffc83d;--spring:cubic-bezier(.34,1.42,.64,1);--sh:4px 4px 0 var(--ink);gap:12px;background-color:var(--paper)}
 .bento31 [hidden]{display:none!important}
 .bento31:has(>[data-home]:not([hidden])){grid-template-rows:auto minmax(0,1fr)}
-.bento31 .top .tabs{position:relative;isolation:isolate;overflow:visible}
+.bento31 .top .tabs{position:relative;isolation:isolate;overflow-x:auto;overflow-y:hidden}
 .bento31 .tabs .nav-pill{position:absolute;inset:3px auto 3px 0;border-radius:7px;z-index:-1;background:var(--ink);transition:transform .32s var(--spring),width .26s var(--spring);pointer-events:none}
 .bento31 .top .tabs button span.on,.bento31 .top .tabs button[aria-current=page] span{background:transparent;color:white}
 .bento31 .grid[data-home]:has(>.first-library[hidden]){grid-template-areas:"hero hero hero hero hero places places places disk disk disk disk" "work work work work work apps apps apps apps apps apps apps" "types types types types types types week week week music music music";grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:repeat(3,max-content);gap:12px;align-content:start;align-items:stretch;padding:2px 7px 8px 2px}
 .bento31 .grid[data-home]:has(>.first-library[hidden])>:is(.t,.home-files){display:flex;flex-direction:column;justify-content:flex-start;gap:9px;min-height:0;min-width:0;margin:0;padding:14px 16px;overflow:visible;border:2.5px solid var(--ink);border-radius:14px;background:var(--tray);box-shadow:var(--sh)}
-.bento31 .grid[data-home]>.search{grid-area:hero!important}
-.bento31 .grid[data-home]:has(>.first-library[hidden])>.search{background:var(--y);justify-content:space-between;padding:17px 19px}
+.bento31 .grid[data-home]:has(>.first-library[hidden])>.search{grid-area:hero;background:var(--y);justify-content:space-between;padding:17px 19px}
 .bento31 .hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
 .bento31 .hero-top h2{font:900 clamp(24px,2.25vw,34px)/1.05 "Microsoft YaHei UI",sans-serif;letter-spacing:-.04em;margin:0 0 7px}
 .bento31 .hero-top small{font-size:11px;font-weight:650}
@@ -502,7 +504,6 @@
 .bento31 [data-hero-input] input{border:0;background:transparent;outline:none;box-shadow:none;min-width:0;flex:1;font-size:14px}
 .bento31 .search .sug{gap:4px}
 .bento31 .search .sug span{font-size:11px;padding:4px 7px;border:1px solid #b89948;background:#fff1c2}
-.bento31 .grid[data-home]>.home-shortcuts{grid-area:places}
 .bento31 .grid[data-home]:has(>.first-library[hidden]) .home-shortcuts h3{display:flex;margin:0}
 .bento31 .grid[data-home]:has(>.first-library[hidden]) .home-shortcut-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;flex:0 1 auto;max-height:235px;overflow-y:auto}
 .bento31 .grid[data-home] .home-shortcut-grid .home-shortcut{max-width:none;width:100%;min-height:28px;text-align:left;justify-content:flex-start;border:1px solid var(--line);border-radius:7px;background:var(--tray2);box-shadow:none;gap:8px}
@@ -529,9 +530,9 @@
 .bento31 .grid[data-home]:has(>.first-library[hidden]) .apps h3{margin:0}
 .bento31 .grid[data-home]:has(>.first-library[hidden]) .apps .ag{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-auto-rows:minmax(54px,auto);gap:6px}
 .bento31 .grid[data-home]:has(>.first-library[hidden]) .apps .app-tile{background:#faf8f0;border-color:var(--line);min-height:55px;padding:3px}
-.bento31 .apps .ag:not(.expanded) .app-tile:first-of-type{grid-column:span 2;grid-row:span 2;background:#eef5db!important}
+.bento31 .apps .ag:not(.expanded):has(.app-tile:not([hidden]) ~ .app-tile:not([hidden])) .app-tile:first-of-type{grid-column:span 2;grid-row:span 2;background:#eef5db!important}
 .bento31 .apps .ag:not(.expanded) .app-tile:first-of-type i{width:52px;height:52px}
-.bento31 .apps .ag .app-tile strong{font-size:11px!important}
+.bento31 .grid[data-home] .apps .ag .app-tile strong{display:block;white-space:normal;overflow-wrap:anywhere;overflow:visible;font-size:11px}
 .bento31 .grid[data-home]>.home-files{grid-area:types}
 .bento31 .home-files .ty{border:1px solid var(--line);border-radius:8px;min-height:40px;padding:4px 6px;gap:5px;background:color-mix(in srgb,var(--c) 25%,var(--tray));box-shadow:none}
 .bento31 .home-files .types{gap:6px}

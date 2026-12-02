@@ -44,7 +44,7 @@ def main():
         signal = LauncherSignal(data, False)
         if signal.existing:
             if not options.preload:
-                signal.activate()
+                signal.activate(organizer=not options.launcher)
             signal.close()
             return
         from desktop import Desktop
@@ -65,7 +65,8 @@ def main():
             Thread(target=signal.watch, args=(desktop._window, options.launcher), daemon=True).start()
             if options.session_hotkeys or desktop.preferences()["win_key_launcher"]:
                 start_hotkeys()
-        desktop.run(start_hook=start_listener,background=options.preload,launcher=options.launcher)
+        desktop.run(start_hook=start_listener,background=options.preload,launcher=options.launcher,
+                    organizer=not (options.preload or options.launcher))
 
 
 if __name__ == "__main__":

@@ -206,6 +206,28 @@ class TrayTests(unittest.TestCase):
                     targets = [entry.kwargs["target"] for entry in thread.call_args_list]
                     self.assertEqual(targets, [signal.watch] + ([launcher_hotkey.main] if win or args else []))
 
+    def test_normal_launch_and_launcher_requests_keep_distinct_destinations(self):
+        for existing in (False, True):
+            for args in ([], ["--launcher"], ["--preload"]):
+                with (self.subTest(existing=existing,args=args),
+                      patch.object(sys,"argv",["main.py","--data-dir",str(self.data),*args]),
+                      patch("launcher_signal.LauncherSignal") as signal_class,
+                      patch("desktop.Desktop") as desktop_class):
+                    signal=signal_class.return_value
+                    signal.existing=existing
+                    main.main()
+                    if existing:
+                        desktop_class.assert_not_called()
+                        if args==["--preload"]:
+                            signal.activate.assert_not_called()
+                        else:
+                            signal.activate.assert_called_once_with(organizer=not args)
+                        signal.close.assert_called_once()
+                    else:
+                        options=desktop_class.return_value.run.call_args.kwargs
+                        self.assertEqual((options["organizer"],options["launcher"],options["background"]),
+                                         (not args,args==["--launcher"],args==["--preload"]))
+
     def test_fallback_listener_installs_low_level_hook_only_for_saved_true(self):
         prefs = self.desktop._preferences
         user = MagicMock()

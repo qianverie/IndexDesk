@@ -1412,11 +1412,12 @@ class Desktop:
         else:
             update()
 
-    def run(self, start_hook=None, background=False, launcher=False):
+    def run(self, start_hook=None, background=False, launcher=False, organizer=False):
         import webview
         html = (SCREEN / "index.html").read_text(encoding="utf-8")
         css = (SCREEN / "theme.css").read_text(encoding="utf-8")
         script = "const initialLauncherRequest = " + json.dumps(launcher) + ";\n"
+        script += "const initialOrganizerRequest = " + json.dumps(organizer) + ";\n"
         script += (SCREEN / "app.js").read_text(encoding="utf-8")
         modules = SCREEN / "themes"
         style_sources = {}

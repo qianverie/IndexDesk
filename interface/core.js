@@ -469,6 +469,15 @@
     dialog, stripe, report, notify, prefs:() => preference, remember, viewFilters:() => hostApi.filters,
     render(key) { hostApi.event(key); },
   };
+  function dismissForActivation() {
+    const dialogs=[...document.querySelectorAll("dialog[open]")];
+    if(instance?.preserveOnSummon?.() || dialogs.some(dialog=>dialog.preserveOnSummon?.() || dialog.querySelector("[data-cleanup-panel]")?.preserveOnSummon?.()))return false;
+    for(const dialog of dialogs.reverse()){
+      if(dialog.id==="settings")closeSettings("cancel",false);
+      else dialog.close("cancel");
+    }
+    return true;
+  }
   const hostApi = {
     active:"", filters:{}, core,
     register(theme, mount) { catalog.set(theme,mount); },
@@ -477,13 +486,8 @@
     openCleanupPage(back){return instance?.openCleanup?.(back) || false;},
     summonLauncher() {
       syncLauncherShortcuts();
-      const dialogs=[...document.querySelectorAll("dialog[open]")];
       this.summoned=true;
-      if(instance?.preserveOnSummon?.() || dialogs.some(dialog=>dialog.preserveOnSummon?.() || dialog.querySelector("[data-cleanup-panel]")?.preserveOnSummon?.()))return true;
-      for(const dialog of dialogs.reverse()){
-        if(dialog.id==="settings")closeSettings("cancel",false);
-        else dialog.close("cancel");
-      }
+      if(!dismissForActivation())return true;
       this.switchTo(preference.theme, false);
       clearTimeout(searchTimeout);
       for (const key of Object.keys(this.filters)) delete this.filters[key];
@@ -572,12 +576,17 @@
       [preference,systemPages] = await Promise.all([api().preferences(),api().system_pages?.() || []]);
       addFrameEdges();
       windowControls(document.querySelector(".top-actions"));
-      const start = catalog.has(preference.theme) ? preference.theme : "classic";
+      const organizer = this.bentoHomeMode==="organizer" || (typeof initialOrganizerRequest !== "undefined" && initialOrganizerRequest);
+      const start = organizer ? "bento" : catalog.has(preference.theme) ? preference.theme : "classic";
+      if (organizer) this.bentoHomeMode = "organizer";
       if (start !== "classic") state.view = {name:"全部内容",kind:"",category:"",icon:"grid"};
       this.switchTo(start,false);
-      if (typeof initialLauncherRequest !== "undefined" && initialLauncherRequest) this.summonLauncher();
+      if (!organizer && typeof initialLauncherRequest !== "undefined" && initialLauncherRequest) this.summonLauncher();
     },
     openOrganizer() {
+      if(!this.active){this.bentoHomeMode="organizer";return;}
+      if(instance?.cleanupBusy?.() || !dismissForActivation())return;
+      this.summoned=false;
       if(this.active!=="bento")this.switchTo("bento",false);
       instance?.openOrganizer?.();
     },

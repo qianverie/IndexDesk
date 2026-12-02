@@ -28,6 +28,7 @@ user.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
 GWL_EXSTYLE = -20
 WS_EX_NOACTIVATE = 0x08000000
 ENUM = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+OPEN_LAUNCHER, TOGGLE_LAUNCHER, OPEN_ORGANIZER = range(3)
 
 
 def foreground(hwnd):
@@ -58,8 +59,14 @@ class LauncherSignal:
             error = ctypes.get_last_error()
             kernel.CloseHandle(self.event)
             raise ctypes.WinError(error)
+        self.organizer_event = kernel.CreateEventW(None,False,False,"Local\\"+self.name+".Organizer")
+        if not self.organizer_event:
+            error = ctypes.get_last_error()
+            kernel.CloseHandle(self.toggle_event)
+            kernel.CloseHandle(self.event)
+            raise ctypes.WinError(error)
 
-    def activate(self,toggle=False):
+    def activate(self,toggle=False,*,organizer=False):
         @ENUM
         def find(hwnd, _):
             if not user.GetPropW(hwnd, self.name):
@@ -70,7 +77,8 @@ class LauncherSignal:
                 user.AllowSetForegroundWindow(pid.value)
             return False
         user.EnumWindows(find, 0)
-        kernel.SetEvent(self.toggle_event if toggle else self.event)
+        event = self.toggle_event if toggle else self.event
+        kernel.SetEvent(self.organizer_event if organizer else event)
 
     def watch(self, window, initial_launcher=False):
         window.events.loaded.wait()
@@ -78,18 +86,19 @@ class LauncherSignal:
         user.SetPropW(hwnd, self.name, 1)
         if initial_launcher:
             foreground(hwnd)
-        events = (wintypes.HANDLE * 2)(self.event,self.toggle_event)
+        events = (wintypes.HANDLE * 3)(self.event,self.toggle_event,self.organizer_event)
         while not window.events.closed.is_set():
             request = kernel.WaitForMultipleObjects(len(events),events,False,0xffffffff)
-            if request not in (0,1) or window.events.closed.is_set():
+            if request not in (OPEN_LAUNCHER, TOGGLE_LAUNCHER, OPEN_ORGANIZER) or window.events.closed.is_set():
                 return
-            if (request==1 and user.IsWindowVisible(hwnd) and user.GetForegroundWindow()==hwnd and not user.IsIconic(hwnd)
+            if (request==TOGGLE_LAUNCHER and user.IsWindowVisible(hwnd) and user.GetForegroundWindow()==hwnd and not user.IsIconic(hwnd)
                 and window.evaluate_js("Boolean(window.themeHost?.summoned && !document.querySelector('dialog[open] [data-cleanup-busy], #alternate-theme > [data-cleanup-busy]'))")):
                 window.evaluate_js("window.themeHost.summoned=false")
                 window.minimize()
                 continue
             deadline = monotonic()+4
-            ready = window.evaluate_js("Boolean(window.themeHost?.core.state.result)")
+            # The organizer can queue its route during theme initialization.
+            ready = request==OPEN_ORGANIZER or window.evaluate_js("Boolean(window.themeHost?.core.state.result)")
             while not ready and monotonic()<deadline and not window.events.closed.is_set():
                 sleep(.05)
                 ready = window.evaluate_js("Boolean(window.themeHost?.core.state.result)")
@@ -103,8 +112,9 @@ class LauncherSignal:
                 window.show()
             foreground(hwnd)
             if ready:
-                window.evaluate_js("window.themeHost.summonLauncher()")
+                window.evaluate_js("window.themeHost.openOrganizer()" if request==OPEN_ORGANIZER else "window.themeHost.summonLauncher()")
 
     def close(self):
         kernel.CloseHandle(self.event)
         kernel.CloseHandle(self.toggle_event)
+        kernel.CloseHandle(self.organizer_event)

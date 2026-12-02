@@ -1,7 +1,7 @@
 """Audit the shipped page and organizer RPCs with headless Microsoft Edge and an isolated profile."""
 import argparse
 from datetime import datetime
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 from pathlib import Path
 import os
 import subprocess
@@ -244,6 +244,37 @@ def audit(base, output):
         shot("07-indexdesk2-history-after-scan-error")
         print("PASS two installer months, cancel and confirm, 1969 archive, history after scan failure",flush=True)
         scan_failure=False
+        # Each file has one candidate ID. Their two distinct projects have equivalent
+        # Windows folder names, so both moves must use the ordinary type route.
+        projects=desktop._projects
+        project_ids=set()
+        for title,stem in (("Studio","north"),("STUDIO","south")):
+            project_root=base/(stem+" project")
+            project_root.mkdir()
+            anchor=project_root/"scene.blend"
+            anchor.touch()
+            pid=projects.create_and_attach(title,str(project_root),str(anchor))
+            project_ids.add(pid)
+            path=downloads/(stem+".png")
+            path.write_bytes(stem.encode())
+            with closing(projects.connect()) as db, db:
+                db.execute("INSERT INTO member VALUES(?,?,?,'folder','fixture','',1)",
+                           (pid,os.path.normcase(str(path)),str(path)))
+        assert len(project_ids)==2
+        click("downloads")
+        page.locator(".gallery-grid").wait_for()
+        page.locator("[data-option=layout]").select_option("flat")
+        destination=base/"新的归档根"/"图片"
+        page.get_by_text(str(destination),exact=True).wait_for()
+        assert page.locator(".cat-row").count()==1
+        assert set(page.locator(".gal-name").all_text_contents())=={"north.png","south.png"}
+        click("apply")
+        page.get_by_role("heading",name="整理完成").wait_for()
+        for stem in ("north","south"):
+            assert (destination/(stem+".png")).read_bytes()==stem.encode()
+            assert not (downloads/(stem+".png")).exists()
+        assert not (destination.parent/"项目").exists()
+        print("PASS separate Studio and STUDIO IDs: north.png and south.png archived by type",flush=True)
         click("overview")
         page.locator("[data-first-library]").wait_for()
         for w,h in [*sizes,(650,480)]:

@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from organizer import Organizer
+from organizer_fs import full_digest
 from organizer_rules import defaults, PROJECT_EXT
 from projects import ENGINEERING
 
@@ -68,6 +69,8 @@ class WorkspaceRouting(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.source.iterdir()),sorted(names))
 
     def test_unindexed_engineering_files_protected_at_preview_and_execution(self):
+        # Exercise the individual-file guard independently of the whole-root guard below.
+        self.enterContext(patch("mutation_policy.PROJECT_DESCRIPTORS", ()))
         names = [f"draft.{ext.upper()}" for ext in ENGINEERING | {"csproj", "sln", "vcxproj"}]
         for name in names:
             (self.source/name).write_bytes(b"source")
@@ -96,6 +99,56 @@ class WorkspaceRouting(unittest.TestCase):
             self.org.apply(group["id"],[group["preview"][0]["id"]])
         self.assertTrue(path.exists())
         self.assertEqual(self.scan(),[])
+
+    def test_unindexed_solution_blocks_custom_inbox_and_outstanding_selection(self):
+        root = self.base/"Widget"
+        root.mkdir()
+        self.org.configure({**self.org.config(),"customInbox":str(root)})
+        for name in ("Program.cs","App.xaml"):
+            (root/name).write_bytes(name.encode())
+        group, = self.org.scan(source_name="custom")["proposals"]
+        selected = [r["id"] for r in self.org.detail(group["id"])]
+        self.assertEqual(len(selected),2)
+        for name in ("Widget.sln","Widget.csproj"):
+            (root/name).write_bytes(name.encode())
+        with self.assertRaises(ValueError):
+            self.org.apply(group["id"],selected)
+        snap = self.org.scan(source_name="custom")
+        self.assertEqual(snap["proposals"],[])
+        self.assertTrue(snap["notices"])
+        self.assertEqual({p.name:p.read_bytes() for p in root.iterdir()},
+                         {n:n.encode() for n in ("Program.cs","App.xaml","Widget.sln","Widget.csproj")})
+        self.assertFalse(self.archive.exists())
+
+    def test_descriptor_suffixes_protect_descendants_and_leave_siblings_available(self):
+        from mutation_policy import path_allowed
+        root = self.base/"Widget"
+        nested = root/"src"
+        nested.mkdir(parents=True)
+        for suffix in (".SLN",".slnx",".CsPrOj",".fsproj",".vbproj",".vcxproj"):
+            with self.subTest(suffix=suffix):
+                marker = root/("Widget"+suffix)
+                marker.touch()
+                self.assertFalse(path_allowed(root,file=False))
+                self.assertFalse(path_allowed(nested/"Program.cs"))
+                self.assertTrue(path_allowed(self.source/"unrelated.txt"))
+                marker.unlink()
+        self.assertTrue(path_allowed(nested/"Program.cs"))
+
+    def test_descriptor_created_during_hashing_keeps_original_in_place(self):
+        src = self.source/"Program.cs"
+        src.write_bytes(b"source")
+        group, = self.scan()
+        def digest_then_create_descriptor(path):
+            digest = full_digest(path)
+            (src.parent/"Widget.csproj").touch()
+            return digest
+        with patch("organizer.full_digest",side_effect=digest_then_create_descriptor):
+            batch = self.org.apply(group["id"],[group["preview"][0]["id"]])
+        self.assertEqual(batch["done"],0,batch)
+        self.assertEqual([issue["path"] for issue in batch["issues"]],[str(src)])
+        self.assertEqual(src.read_bytes(),b"source")
+        self.assertFalse((Path(group["dest"])/src.name).exists())
 
     def test_pre_epoch_and_normal_files_scan_with_history(self):
         (self.source/"first.txt").touch()

@@ -12,6 +12,8 @@ SENSITIVE = {"credentials", "protect", "vault", "crypto", "localstate",
              "user data backup", "microsoftedgebackups", "login data", "cookies"}
 MARKERS = (".git", ".hg", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "project.godot",
            "venv", ".venv", "pyvenv.cfg", "App/AppInfo/appinfo.ini", "PortableApps.comLauncher.ini")
+PROJECT_DESCRIPTORS = (".sln", ".slnx", ".slnf", ".csproj", ".fsproj", ".vbproj",
+                       ".vcproj", ".vcxproj", ".shproj", ".uproject")
 PROTECTED_NAMES = {"desktop.ini", "thumbs.db", "autorun.inf", "ntuser.dat", "ntuser.ini",
                    "pagefile.sys", "hiberfil.sys", "swapfile.sys"}
 INVALID = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -50,6 +52,16 @@ def path_allowed(path, *, cache=False, file=True, project=None, internal=False):
         for marker in MARKERS:
             if os.path.lexists(win32_path(directory / marker)):
                 return False
+        # A project can acquire its first descriptor after the preview.
+        try:
+            with os.scandir(win32_path(directory)) as entries:
+                if any(e.name.casefold().endswith(PROJECT_DESCRIPTORS) and not e.is_dir(follow_symlinks=False)
+                       for e in entries):
+                    return False
+        except FileNotFoundError:
+            continue  # An archive destination may not have been created yet.
+        except OSError:
+            return False
     return True
 
 

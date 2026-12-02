@@ -14,12 +14,11 @@ import unicodedata
 from library import FILE_TYPES, shell_folder
 from cleanup import identity, metadata_handle
 from organizer_win32 import locked_directories
-from mutation_policy import name_allowed, path_allowed
+from mutation_policy import PROJECT_DESCRIPTORS, name_allowed, path_allowed
 from organizer_fs import full_digest, physical, safe_directory, sample, stamp
 from projects import ENGINEERING, MODELS, check_project_root
 
-PROJECT_EXT = ENGINEERING | MODELS | {"psb","sln","slnx","csproj","vbproj","fsproj","vcxproj",
-                                     "uproject","fbx","ai","fig"}
+PROJECT_EXT = ENGINEERING | MODELS | {"psb","fbx","ai","fig"} | {ext[1:] for ext in PROJECT_DESCRIPTORS}
 ASSET_KINDS = {"图片","视频","音频","文档"}
 VERSION = re.compile(r"(?:[\s_.-]+(?:v(?:er)?[._-]?\d+(?:\.\d+)*|final\d*|最终版?\d*|副本\d*)|[\s_-]*[（(]\d+[）)])+$", re.I)
 SAFE_NAME = re.compile(r'^[^<>:"/\\|?*\x00-\x1f]{1,96}$')
@@ -364,10 +363,13 @@ def desk_type(path, config):
     return {"视频":"音视频", "音频":"音视频", "压缩文件":"压缩包"}.get(kind, "其他")
 
 
-def desk_project_name(path, hints, active_names, keywords):
+def desk_project_match(path, hints, active_names, keywords):
     candidates = {pid for pid, _, _ in hints if pid in active_names}
     if candidates:
-        return active_names[next(iter(candidates))] if len(candidates)==1 else ""
+        if len(candidates)==1:
+            pid = next(iter(candidates))
+            return pid, active_names[pid]
+        return None, ""
 
     stem = path.stem.casefold()
     names = {title for title, words in keywords.items()
@@ -380,9 +382,9 @@ def desk_project_name(path, hints, active_names, keywords):
         if len(candidates)==1:
             title = active_names[candidates[0]]
             if configured <= {title.casefold()}:
-                return title
-        return ""
-    return next(iter(names)) if len(names)==1 else ""
+                return candidates[0], title
+        return None, ""
+    return None, next(iter(names)) if len(names)==1 else ""
 
 
 def desk_groups(files, projects, config):
@@ -390,6 +392,15 @@ def desk_groups(files, projects, config):
     blocked = {path for path, _ in excluded} | set(owners)
     roots = project_roots(projects, {parent for path in files for parent in path.parents})
     active_names = {p["id"]:p["title"] for p in active}
+    # Compare effective destinations across active IDs, even across separate inbox scans.
+    destination_owners = defaultdict(set)
+    archive = Path(config["archive"])
+    for pid, title in active_names.items():
+        if name_allowed(title) and SAFE_NAME.fullmatch(title):
+            default = str(archive / "项目" / title)
+            dest = config["destinations"].get(default, default)
+            destination_owners[ntpath.normcase(ntpath.normpath(dest)).casefold()].add(pid)
+    conflicting_ids = {pid for ids in destination_owners.values() if len(ids)>1 for pid in ids}
     installer_cutoff = time.time() - config["installerDays"] * 86400
     groups = {}
     guarded = waiting = 0
@@ -401,13 +412,13 @@ def desk_groups(files, projects, config):
         if config["days"] and sig[3]/1e9 > time.time()-config["days"]*86400:
             waiting += 1
             continue
-        name = desk_project_name(path, hints[folded], active_names, config["projectKeywords"])
+        pid, name = desk_project_match(path, hints[folded], active_names, config["projectKeywords"])
         category = desk_type(path, config)
-        route = Path("项目") / name if name_allowed(name) and SAFE_NAME.fullmatch(name) else Path(category)
-        project = len(route.parts)==2
+        project = pid not in conflicting_ids and name_allowed(name) and SAFE_NAME.fullmatch(name)
+        route = Path("项目") / name if project else Path(category)
         if not project and config["layout"]=="month":
             route /= archive_month(sig[3])
-        default = Path(config["archive"]) / route
+        default = archive / route
         dest = Path(config["destinations"].get(str(default), default))
         title = route.parts[-1] if project else category
         group = groups.setdefault(str(default), {"title":title, "category":"项目" if project else category,

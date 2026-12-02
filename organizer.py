@@ -318,6 +318,9 @@ class Organizer:
             target=original if not number else original.with_name(f"{original.stem} ({number}){original.suffix}")
             with locked_directories(target.parent):
                 require_path(target,project=project)
+                if not op["cross"]:
+                    # Hashing can take time; recheck the inbox before moving its original.
+                    require_path(source)
                 op["final"]=str(target)
                 self.save(op,"publishing")
                 try:

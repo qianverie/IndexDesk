@@ -114,9 +114,36 @@ class OrganizerP1(unittest.TestCase):
                     self.assertEqual({r["name"] for r in group["items"]},{title.name,hint.name})
             with db:
                 db.execute("DELETE FROM member WHERE project_id=? AND key=?",(second,os.path.normcase(str(hint))))
+            # Only one ID claims the hint, but the two active IDs still share a destination.
+            group, = self.desktop.organizer_workspace("custom")["proposals"]
+            self.assertEqual(group["route"],"图片")
+            cfg = self.desktop.organizer_config()
+            second_route = str(Path(cfg["archive"])/"项目"/"STUDIO")
+            self.desktop.organizer_config({**cfg,"destinations":{second_route:str(self.base/"other archive")}})
             groups = self.desktop.organizer_workspace("custom")["proposals"]
             self.assertEqual({r["name"]:g["route"] for g in groups for r in g["items"]},
                              {title.name:"图片", hint.name:str(Path("项目")/"Studio")})
+
+    def test_distinct_project_names_with_equivalent_destination_overrides(self):
+        self.project()
+        root = self.base/"Aurora"
+        root.mkdir()
+        anchor = root/"aurora.blend"
+        anchor.touch()
+        self.desktop._projects.create_and_attach("Aurora",str(root),str(anchor))
+        archive = Path(self.config["archive"])
+        overrides = {str(archive/"项目"/title):str(self.base/target)
+                     for title,target in (("Studio","Shared"),("Aurora","SHARED"))}
+        self.desktop.organizer_config({**self.config,"customInbox":str(self.inbox),"destinations":overrides})
+        for name in ("Studio.png","Aurora.txt"):
+            self.file(name)
+        groups = self.desktop.organizer_workspace("custom")["proposals"]
+        self.assertEqual({g["route"] for g in groups},{"图片","文档"})
+        result = self.desktop.organizer_execute({g["id"]:[r["id"] for r in g["items"]] for g in groups})
+        self.assertEqual((result["done"],result["issues"]),(2,[]))
+        self.assertEqual((archive/"图片"/"Studio.png").read_bytes(),b"Studio.png")
+        self.assertEqual((archive/"文档"/"Aurora.txt").read_bytes(),b"Aurora.txt")
+        self.assertFalse((self.base/"Shared").exists())
 
     def test_default_shell_folders_and_four_installer_suffixes(self):
         folders = {"Desktop": self.base / "desktop", "Personal": self.base / "docs",

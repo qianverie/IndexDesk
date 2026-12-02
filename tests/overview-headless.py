@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from unittest.mock import Mock, patch
 
 from playwright.sync_api import sync_playwright
@@ -78,6 +79,120 @@ LAYOUT = """grid => {
 }"""
 
 
+def overview_page(browser, base, api, rpc):
+    page = browser.new_page(viewport={"width":1104, "height":661}, device_scale_factor=1)
+    page.clock.install()
+    errors = []
+    page.on("pageerror", lambda error:errors.append(str(error)))
+    page.set_default_timeout(10000)
+    html = base / "index.html"
+    html.write_text(api.page_html(organizer=True), encoding="utf8")
+    page.expose_function("bridge", rpc)
+    page.add_init_script("""window.holdNext=new Set(); window.releaseReply={};
+      window.pywebview={api:new Proxy({}, {get:(_,name)=>async(...args)=>{
+        const hold=holdNext.delete(name);
+        const result=await bridge(name,args);
+        if(hold)await new Promise(resolve=>releaseReply[name]=resolve);
+        return result;
+      }})}""")
+    page.goto(html.as_uri())
+    page.evaluate("""() => {
+        window.redNotices=[];
+        const n=document.getElementById('notice');
+        new MutationObserver(()=>{if(!n.hidden&&n.classList.contains('error'))redNotices.push(n.textContent)})
+            .observe(n,{attributes:true,childList:true,subtree:true});
+    }""")
+    return page, errors
+
+
+def audit_startup_save(browser, base, output):
+    base.mkdir()
+    with overview_fixture(base) as (api, _):
+        exe = make_es(base)
+        api._window = Mock(native=None)
+        api._window.create_file_dialog.return_value = [str(exe)]
+        api.configure_index_source("", api.pick_index_tool(), verify=True)
+        api._catalog.refresh(api._source, lambda _: None)
+        api._library.rebuild(lambda _: None)
+        exports = exe.with_name("exports.txt")
+        summaries, refreshes = [], []
+
+        def rpc(name, args):
+            result = getattr(api, name)(*args)
+            if name == "summary":
+                summaries.append((args, result["source"], result["sourceRevision"], result["ready"]))
+            if name == "refresh":
+                refreshes.append((args, result["sourceRevision"]))
+            return result
+
+        page, errors = overview_page(browser, base, api, rpc)
+        page.evaluate("""() => {
+            holdNext.add('summary');
+            holdNext.add('refresh');  // Let the export run, but defer UI job polling.
+            const load = loadSummary;
+            loadSummary = (...args) => {
+                const result = load(...args);
+                window.firstLoad ??= result;
+                return result;
+            };
+            window.dispatchEvent(new Event('pywebviewready'));
+        }""")
+        page.wait_for_function("()=>!!releaseReply.summary")
+        assert summaries == [([True], "", 1, True)] and page.evaluate("state.data === null")
+        page.locator('[data-do="overview"]').click()
+        settings = page.locator('.top [data-action="settings"]')
+        settings.click()
+        page.locator("#source").select_option(PORTABLE_INSTANCE)
+        page.locator("#pick-index-tool").click()
+        page.get_by_text(str(exe), exact=True).wait_for()
+        page.get_by_role("button", name="保存设置").click()
+        page.wait_for_function("()=>!settingsDialog.open || !id('index-source-error').hidden")
+        disk = base / "profile" / "source.json"
+        expected_disk = {"instance": PORTABLE_INSTANCE, "es": str(exe)}
+        assert json.loads(disk.read_text("utf8")) == expected_disk
+        assert not page.locator("#settings").is_visible(), page.locator("#index-source-error").inner_text()
+        page.wait_for_function("()=>!!releaseReply.refresh")
+        deadline = time.monotonic() + 10
+        while (job := api.job())["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(.025)
+        assert job["status"] == "done", job
+        instances = exports.read_text().splitlines()
+        assert instances == ["(default)", PORTABLE_INSTANCE], (instances, refreshes, api.job())
+        assert refreshes == [([PORTABLE_INSTANCE, False, False, True], 2)]
+        assert page.evaluate("[state.data,state.source,state.sourceRevision]") == [None, PORTABLE_INSTANCE, 2]
+
+        # No newer request has superseded the old request. Block subsequent summaries
+        # until after checking the UI so a current reply cannot conceal a rollback.
+        page.evaluate("""async () => {
+            const rpc = window.bridge, gate = Promise.withResolvers();
+            window.resumeSummaries = gate.resolve;
+            window.bridge = async (name, args) => {
+                if (name === 'summary') await gate.promise;
+                return rpc(name, args);
+            };
+            releaseReply.summary();
+            await firstLoad;
+        }""")
+        assert summaries == [([True], "", 1, True)]
+        assert page.evaluate("[state.source,state.sourceRevision]") == [PORTABLE_INSTANCE, 2]
+        assert page.evaluate("state.data === null")
+        settings.click()
+        assert page.locator("#source").input_value() == PORTABLE_INSTANCE
+        assert page.locator("#index-tool").inner_text() == str(exe)
+        assert json.loads(disk.read_text("utf8")) == expected_disk
+        assert api.summary()["sourceRevision"] == 2
+        page.screenshot(path=output / "startup-after-old-summary.png")
+        page.locator("#settings [data-cancel-settings]").click()
+        page.evaluate("()=>{resumeSummaries(); releaseReply.refresh();}")
+        page.wait_for_function("()=>state.data?.ready && !state.activeJob && !requestingRefresh")
+        assert page.evaluate("[state.data.source,state.data.sourceRevision]") == [PORTABLE_INSTANCE, 2]
+        assert len(refreshes) == 1 and not errors and not page.evaluate("redNotices")
+        print("PASS startup summary(default, v1) held; settings closed with data=null; one FileCatalog v2 "
+              "refresh and export; old reply consumed before fresh summaries, UI and source.json kept "
+              "FileCatalog and selected es.exe; loaded snapshot at v2", flush=True)
+        page.close()
+
+
 def audit(base, output):
     allowed = {"preferences","system_pages","set_chrome","summary","refresh","job","page","dashboard",
                "organizer_workspace","organizer_thumbnail","organizer_history","browse_locations","storage_volumes",
@@ -99,29 +214,9 @@ def audit(base, output):
 
         browser = pw.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
         print("Microsoft Edge", browser.version, flush=True)
-        page = browser.new_page(viewport={"width":1104, "height":661}, device_scale_factor=1)
-        page.clock.install()
-        errors = []
-        page.on("pageerror", lambda error:errors.append(str(error)))
-        page.set_default_timeout(10000)
-        html = base / "index.html"
-        html.write_text(api.page_html(organizer=True), encoding="utf8")
-        page.expose_function("bridge", rpc)
-        page.add_init_script("""window.holdNext=new Set(); window.releaseReply={};
-          window.pywebview={api:new Proxy({}, {get:(_,name)=>async(...args)=>{
-            const hold=holdNext.delete(name);
-            const result=await bridge(name,args);
-            if(hold)await new Promise(resolve=>releaseReply[name]=resolve);
-            return result;
-          }})}""")
-        page.goto(html.as_uri())
-        page.evaluate("""() => {
-            window.redNotices=[];
-            const n=document.getElementById('notice');
-            new MutationObserver(()=>{if(!n.hidden&&n.classList.contains('error'))redNotices.push(n.textContent)})
-                .observe(n,{attributes:true,childList:true,subtree:true});
-            window.dispatchEvent(new Event('pywebviewready'));
-        }""")
+        audit_startup_save(browser, base / "startup", output)
+        page, errors = overview_page(browser, base, api, rpc)
+        page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
 
         def done(n):
             page.wait_for_function("""()=>window.themeHost.core.state.data?.appsReady &&

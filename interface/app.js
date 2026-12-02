@@ -59,7 +59,8 @@ const glyph = name => picture(node("span"), name);
 const number = new Intl.NumberFormat("zh-CN");
 const state = {
   view: { name: "图片", kind: "文件", category: "图片", icon: "image" },
-  data: null, result: null, items: [], selected: null, source: null,
+  data: null, result: null, items: [], selected: null,
+  source: null, sourceRevision: -1, indexTool: "",
   filters: { text: "", extension: "", order: "最近修改" },
   page: 0, generation: 0, activeJob: 0,
 };
@@ -166,12 +167,16 @@ function chooseView(view) {
 }
 
 let summaryRequest = 0;
+function recordSource({source, sourceRevision, indexTool}) {
+  Object.assign(state, {source, sourceRevision, indexTool});
+}
+
 async function loadSummary(checkConnection = false) {
   const request = ++summaryRequest;
   const data = await api().summary(checkConnection);
-  if (request !== summaryRequest || data.sourceRevision < state.data?.sourceRevision) return;
+  if (request !== summaryRequest || data.sourceRevision < state.sourceRevision) return;
   state.data = data;
-  state.source = data.source;
+  recordSource(data);
   const select = id("source");
   if (![...select.options].some(option => option.value === state.source)) select.add(new Option(state.source, state.source));
   if (!id("settings").open) select.value = state.source;
@@ -635,7 +640,7 @@ function showSettings(opener) {
   if(settingsDialog.open)return;
   ++settingsSession;
   sourceError();
-  displayIndexTool(state.data?.indexTool || "");
+  displayIndexTool(state.indexTool);
   id("rebuild").textContent=state.data?.ready ? "重新筛选现有索引" : "读取本机索引";
   const selector = id("source");
   if (state.source && !Array.from(selector.options).some(option => option.value === state.source)) {
@@ -674,7 +679,7 @@ async function startRefresh(rebuild = false, automatic = false, explicitConnecti
   requestingRefresh=true;
   try {
     const job = await api().refresh(state.source || "", rebuild, automatic, explicitConnection);
-    if (job.sourceRevision < state.data?.sourceRevision) return;
+    if (job.sourceRevision < state.sourceRevision) return;
     if (automatic) lastAutoAttempt = Date.now();
     state.activeJob = job.id;
     window.themeHost?.event("job");
@@ -733,7 +738,7 @@ async function checkJob() {
   try {
     const job = await api().job();
     if (idAtRequest !== state.activeJob) return;
-    const stale = () => job.sourceRevision < state.data?.sourceRevision;
+    const stale = () => job.sourceRevision < state.sourceRevision;
     if (job.status === "running" && !stale()) {
       if (job.appsReady && !state.data?.appsReady) {
         await loadSummary();
@@ -775,7 +780,7 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   event.preventDefault();
   if(savingSettings)return;
   const values=settingsValues(),host=window.themeHost;
-  const newSource=values.source!==state.source || values.tool!==(state.data?.indexTool || "");
+  const newSource=values.source!==state.source || values.tool!==state.indexTool;
   const verify=settingsOpener?.dataset.action==="connect-index" || (newSource && !!values.tool);
   const changes={};
   for(const key of ["auto_refresh","win_key_launcher","tray_reminders","theme","bento_motion"]){
@@ -788,11 +793,11 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   try{
     if(newSource || verify){
       const saved=await api().configure_index_source(values.source,values.tool,verify);
-      if (saved.sourceRevision > state.data.sourceRevision) {
-        Object.assign(state.data,saved);
-        state.source=saved.source;
-      }
       sourceSaved=true;
+      if (saved.sourceRevision > state.sourceRevision) {
+        recordSource(saved);
+        if (state.data) Object.assign(state.data,saved);
+      }
     }
     if(Object.keys(changes).length)await host.saveSettings(changes);
     closeSettings("save");
@@ -884,6 +889,8 @@ window.addEventListener("pywebviewready", async () => {
   try {
     await window.themeHost?.init();
     await loadSummary(true);
+    // A settings save can invalidate the first summary before startup has any snapshot.
+    while (!state.data) await loadSummary();
     syncLauncherShortcuts();
     if (state.data.ready) api().scan_projects().then(()=>window.themeHost?.event("project-scan")).catch(report);
     id("search").placeholder = "在图片中搜索";

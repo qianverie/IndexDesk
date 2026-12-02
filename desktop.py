@@ -25,7 +25,7 @@ from organizer import Organizer
 from organizer_rules import project_roots
 from cleanup_volumes import BROWSER_SETTINGS, browser_program, recycle_usage
 from assets import AssetIndex
-from catalog import APP, PORTABLE_INSTANCE, Everything, EverythingExportError, EverythingUnavailable, drive_roots, local_date, save_source_options, size_text
+from catalog import APP, PORTABLE_INSTANCE, Everything, EverythingExportError, EverythingUnavailable, drive_roots, local_date, read_source_options, save_source_options, size_text
 from library import (
     APP_GROUPS, EXECUTABLES, FILE_GROUPS, FILE_TYPES, ORDER_BY, SCHEMA_VERSION, VIRTUAL_PREFIX,
     LibraryFilter, desktop_directories, format_extension, local_path, openable_types, search_input, shell_folder, windows_apps,
@@ -1356,26 +1356,35 @@ class Desktop:
         return str(path)
 
     def configure_index_source(self, instance, path, verify=False):
-        if not isinstance(path, str):
+        # Null keeps a field; an empty string selects the default instance or automatic tool lookup.
+        if path is not None and not isinstance(path, str):
             raise ValueError("请选择本机的 es.exe 文件。")
         with self._lock:
             source = self._source
-            previous = str(source.es_path or "")
-            if instance == source.instance and path == previous and not verify:
+            stored = read_source_options(source.data)
+            current_instance = stored.get("instance", source.instance)
+            active_tool = str(source.es_path or "")
+            current_tool = stored.get("es", active_tool)
+            next_instance = current_instance if instance is None else instance
+            next_tool = current_tool if path is None else path
+            if (not verify and next_instance == current_instance == source.instance
+                    and next_tool == current_tool == active_tool):
                 return self._source_info()
             if self._job["status"] == "running":
                 raise ValueError("正在读取索引，请在本次更新结束后保存。")
-            if instance not in ("", PORTABLE_INSTANCE, source.instance):
+            if next_instance not in ("", PORTABLE_INSTANCE, current_instance, source.instance):
                 raise ValueError("请选择可用的 Everything 实例。")
-            if path and path != previous and (path != self._picked_index_tool or not Path(path).is_file()):
-                raise ValueError("所选工具已失效，请重新选择 es.exe。")
-            candidate = Everything(source.data, instance, path or None)
-            if verify or path:
+            if path and path not in (current_tool, active_tool):
+                if path != self._picked_index_tool or not Path(path).is_file():
+                    raise ValueError("所选工具已失效，请重新选择 es.exe。")
+            candidate = Everything(source.data, next_instance, next_tool or None)
+            if verify or next_tool:
                 candidate.start()
-            save_source_options(source.data, instance, path)
+            if instance is not None or path is not None:
+                save_source_options(source.data, instance, path)
             self._source = self._organizer.source = candidate
             self._source_revision += 1
-            self._everything_connected = bool(verify or path)
+            self._everything_connected = bool(verify or next_tool)
             self._picked_index_tool = None
             return self._source_info()
 

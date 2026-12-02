@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 import json
 from pathlib import Path
+from shutil import copy2
 import struct
 import subprocess
 import sys
@@ -193,6 +194,102 @@ def audit_startup_save(browser, base, output):
         page.close()
 
 
+def audit_partial_save(browser, base, output, field):
+    base.mkdir()
+    with overview_fixture(base) as (api, _):
+        exe = make_es(base)
+        api._window = Mock(native=None)
+        api._window.create_file_dialog.return_value = [str(exe)]
+        api.configure_index_source(PORTABLE_INSTANCE, api.pick_index_tool(), verify=True)
+        api._catalog.refresh(api._source, lambda _: None)
+        api._library.rebuild(lambda _: None)
+        disk = api._source.data / "source.json"
+        original = {"instance": PORTABLE_INSTANCE, "es": str(exe)}
+        original_bytes = json.dumps(original, indent=3).encode("utf-8-sig")
+        disk.write_bytes(original_bytes)
+        expected = original.copy()
+        export_log = exe.with_name("exports.txt")
+        calls = {"configure_index_source": [], "refresh": [], "save_preferences": [], "summary": []}
+
+        def rpc(name, args):
+            if name in calls:
+                calls[name].append(args)
+            return getattr(api, name)(*args)
+
+        page, errors = overview_page(browser, base, api, rpc)
+        page.evaluate("""()=>{holdNext.add('summary'); window.dispatchEvent(new Event('pywebviewready'));}""")
+        page.wait_for_function("()=>!!releaseReply.summary")
+        assert calls["summary"] == [[True]] and page.evaluate("state.data === null")
+        page.locator('[data-do="overview"]').click()
+        settings = page.locator('.top [data-action="settings"]')
+        settings.click()
+        source = page.locator("#source")
+        picker = page.locator("#pick-index-tool")
+        tool = page.locator("#index-tool")
+        if field == "clear":
+            # A canceled session and its pending picker reply cannot dirty the new one.
+            source.select_option("")
+            page.evaluate("holdNext.add('pick_index_tool'); void 0")
+            picker.click()
+            page.wait_for_function("()=>!!releaseReply.pick_index_tool")
+            page.locator("#settings [data-cancel-settings]").click()
+            settings.click()
+            page.evaluate("()=>releaseReply.pick_index_tool()")
+            assert not page.evaluate("settingsDialog.preserveOnSummon()")
+        if field == "preferences":
+            page.locator("#auto-refresh").uncheck()
+        elif field == "instance":
+            source.select_option("")  # Explicit default, same value as the initial blank control.
+            expected["instance"] = ""
+        else:
+            # Exercise the selected executable or automatic lookup using a private copy.
+            folder = base / "replacement" if field == "tool" else api._source.data
+            folder.mkdir(exist_ok=True)
+            replacement = copy2(exe, folder)
+            copy2(exe.with_name("files.csv"), folder)
+            export_log = folder / "exports.txt"
+            if field == "tool":
+                api._window.create_file_dialog.return_value = [str(replacement)]
+                picker.click()
+                page.get_by_text(str(replacement), exact=True).wait_for()
+                expected["es"] = str(replacement)
+            else:
+                page.locator("#reset-index-tool").click()
+                page.evaluate("()=>releaseReply.summary()")
+                page.wait_for_function("()=>state.data?.ready")
+                assert source.input_value() == PORTABLE_INSTANCE and tool.inner_text() == "自动查找"
+                expected["es"] = ""
+
+        page.get_by_role("button", name="保存设置").click()
+        page.locator("#settings").wait_for(state="hidden")
+        if field != "clear":
+            page.evaluate("()=>releaseReply.summary()")
+        page.wait_for_function("()=>state.data?.ready && !state.activeJob && !requestingRefresh")
+        assert read_source_options(api._source.data) == expected
+        assert page.evaluate("[state.data.source, state.data.indexTool]") == [expected["instance"], expected["es"]]
+        assert api._source.instance == expected["instance"] and str(api._source.es_path or "") == expected["es"]
+        if field == "preferences":
+            assert calls["save_preferences"] == [[{"auto_refresh": False}]] and not api.preferences()["auto_refresh"]
+            assert calls["configure_index_source"] == calls["refresh"] == [] and api.job()["id"] == 0
+            assert disk.read_bytes() == original_bytes and export_log.read_text().splitlines() == [PORTABLE_INSTANCE]
+            print(f"PASS auto_refresh=False persisted, all {len(original_bytes)} original source.json bytes retained")
+        else:
+            assert not calls["save_preferences"] and len(calls["configure_index_source"]) == len(calls["refresh"]) == 1
+            assert calls["configure_index_source"][0][:2] == (
+                ["", None] if field == "instance" else [None, expected["es"]])
+            assert api.job()["status"] == "done"
+            exports = [PORTABLE_INSTANCE, "(default)"] if field == "instance" else [PORTABLE_INSTANCE]
+            assert export_log.read_text().splitlines() == exports
+        settings.click()
+        assert source.input_value() == expected["instance"] and tool.inner_text() == (expected["es"] or "自动查找")
+        assert page.locator("#auto-refresh").is_checked() == (field != "preferences")
+        page.screenshot(path=output / f"startup-{field}.png")
+        assert not errors and not page.evaluate("redNotices"), errors
+        print(f"PASS startup {field}: configure={len(calls['configure_index_source'])}, "
+              f"refresh={len(calls['refresh'])}, disk={expected}, exports={export_log.read_text().splitlines()}", flush=True)
+        page.close()
+
+
 def audit(base, output):
     allowed = {"preferences","system_pages","set_chrome","summary","refresh","job","page","dashboard",
                "organizer_workspace","organizer_thumbnail","organizer_history","browse_locations","storage_volumes",
@@ -214,6 +311,8 @@ def audit(base, output):
 
         browser = pw.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
         print("Microsoft Edge", browser.version, flush=True)
+        for field in ("preferences", "instance", "tool", "clear"):
+            audit_partial_save(browser, base / field, output, field)
         audit_startup_save(browser, base / "startup", output)
         page, errors = overview_page(browser, base, api, rpc)
         page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")

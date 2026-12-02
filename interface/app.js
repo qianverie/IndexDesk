@@ -177,9 +177,14 @@ async function loadSummary(checkConnection = false) {
   if (request !== summaryRequest || data.sourceRevision < state.sourceRevision) return;
   state.data = data;
   recordSource(data);
-  const select = id("source");
-  if (![...select.options].some(option => option.value === state.source)) select.add(new Option(state.source, state.source));
-  if (!id("settings").open) select.value = state.source;
+  if (settingsDialog.open) {
+    // A late summary can fill in untouched controls without replacing a user's draft.
+    if (!editedInstance) initialSettings.source = displayInstance(state.source);
+    if (!editedTool) {
+      displayIndexTool(state.indexTool);
+      initialSettings.tool = draftIndexTool;
+    }
+  }
   id("disk-title").textContent = state.data.roots ? "本机磁盘 · " + state.data.roots : "本机文件库";
   id("disk-subtitle").textContent = state.data.updated ? "更新 " + state.data.updated.slice(0, 10) : "Everything 索引";
   id("disk-dot").classList.toggle("ready", state.data.ready);
@@ -570,6 +575,7 @@ categoryDialog.querySelector("form").addEventListener("submit", async event => {
 });
 
 let draftIndexTool = "";
+let editedInstance = false, editedTool = false;
 let settingsSession = 0;
 let settingsOpener = null, savingSettings = false, initialSettings = null;
 const settingsDialog = id("settings");
@@ -613,11 +619,22 @@ document.addEventListener("keydown",event=>{
 for(const button of settingsDialog.querySelectorAll('[value="cancel"],[data-cancel-settings]')){
   button.onclick=()=>{if(!savingSettings)closeSettings("cancel");};
 }
+function displayInstance(instance) {
+  const select = id("source");
+  if (instance && ![...select.options].some(option => option.value === instance)) {
+    select.add(new Option(instance, instance));
+  }
+  select.value = instance;
+  return select.value;
+}
+for (const event of ["input", "change"]) {
+  id("source").addEventListener(event, () => { editedInstance = true; });
+}
 function displayIndexTool(path) {
   draftIndexTool = path;
   id("index-tool").textContent = path || "自动查找";
   id("index-tool").title = path;
-  id("reset-index-tool").disabled = !path;
+  id("reset-index-tool").disabled = !path && state.sourceRevision >= 0;
 }
 function sourceError(message = "") {
   id("index-source-error").textContent = message;
@@ -628,6 +645,7 @@ id("pick-index-tool").addEventListener("click", async () => {
   try {
     const path = await api().pick_index_tool();
     if (path && id("settings").open && session === settingsSession) {
+      editedTool = true;
       displayIndexTool(path);
       sourceError();
     }
@@ -635,18 +653,19 @@ id("pick-index-tool").addEventListener("click", async () => {
     if (id("settings").open && session === settingsSession) sourceError(error.message || String(error));
   }
 });
-id("reset-index-tool").addEventListener("click", () => { displayIndexTool(""); sourceError(); });
+id("reset-index-tool").addEventListener("click", () => {
+  editedTool = true;
+  displayIndexTool("");
+  sourceError();
+});
 function showSettings(opener) {
   if(settingsDialog.open)return;
   ++settingsSession;
+  editedInstance = editedTool = false;
   sourceError();
+  displayInstance(state.source);
   displayIndexTool(state.indexTool);
   id("rebuild").textContent=state.data?.ready ? "重新筛选现有索引" : "读取本机索引";
-  const selector = id("source");
-  if (state.source && !Array.from(selector.options).some(option => option.value === state.source)) {
-    selector.add(new Option(state.source, state.source));
-  }
-  id("source").value = state.source;
   id("auto-refresh").checked = window.themeHost?.core.prefs().auto_refresh !== false;
   id("win-key-launcher").checked = window.themeHost?.core.prefs().win_key_launcher === true;
   id("tray-reminders").checked = window.themeHost?.core.prefs().tray_reminders === true;
@@ -658,7 +677,8 @@ function showSettings(opener) {
   settingsDialog.returnValue="cancel";
   settingsOpener=opener || id("settings-button");
   initialSettings=settingsValues();
-  settingsDialog.preserveOnSummon=()=>savingSettings || JSON.stringify(settingsValues())!==JSON.stringify(initialSettings);
+  settingsDialog.preserveOnSummon=()=>savingSettings || editedInstance || editedTool ||
+    JSON.stringify(settingsValues())!==JSON.stringify(initialSettings);
   if(host.active==="bento"){
     const pageHost=id("alternate-theme");
     settingsDialog.slot="bento-settings";
@@ -780,34 +800,42 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   event.preventDefault();
   if(savingSettings)return;
   const values=settingsValues(),host=window.themeHost;
-  const newSource=values.source!==state.source || values.tool!==state.indexTool;
-  const verify=settingsOpener?.dataset.action==="connect-index" || (newSource && !!values.tool);
+  const instance = editedInstance || values.source !== initialSettings.source ? values.source : null;
+  const path = editedTool || values.tool !== initialSettings.tool ? values.tool : null;
+  const newSource = instance !== null || path !== null;
   const changes={};
   for(const key of ["auto_refresh","win_key_launcher","tray_reminders","theme","bento_motion"]){
     if(values[key]!==initialSettings[key])changes[key]=values[key];
   }
+  const connect = settingsOpener?.dataset.action === "connect-index" && (newSource || !Object.keys(changes).length);
+  const verify = connect || !!path;
   savingSettings=true;
   const form=settingsDialog.querySelector("form");
   form.inert=true;settingsDialog.setAttribute("aria-busy","true");sourceError();
-  let sourceSaved=false;
+  let refreshConnection = null;
   try{
     if(newSource || verify){
-      const saved=await api().configure_index_source(values.source,values.tool,verify);
-      sourceSaved=true;
+      const saved=await api().configure_index_source(instance,path,verify);
+      refreshConnection = verify || !!saved.indexTool;
       if (saved.sourceRevision > state.sourceRevision) {
         recordSource(saved);
         if (state.data) Object.assign(state.data,saved);
       }
+      // A preference write can still fail. Retrying it should only save pending edits.
+      editedInstance = editedTool = false;
+      initialSettings.source = displayInstance(state.source);
+      displayIndexTool(state.indexTool);
+      initialSettings.tool = draftIndexTool;
     }
     if(Object.keys(changes).length)await host.saveSettings(changes);
     closeSettings("save");
     if(changes.theme)host.switchTo(changes.theme,false);
   }catch(error){
-    sourceError((sourceSaved?"索引来源已保存。":"")+(error.message || String(error)));
+    sourceError((refreshConnection !== null ? "索引来源已保存。" : "")+(error.message || String(error)));
   }finally{
     form.inert=false;savingSettings=false;settingsDialog.removeAttribute("aria-busy");
     if(settingsDialog.open)event.submitter.focus();
-    if(sourceSaved){pendingSourceRefresh=verify;refreshSavedSource();}
+    if(refreshConnection !== null){pendingSourceRefresh=refreshConnection;refreshSavedSource();}
   }
 });
 id("settings-button").addEventListener("click",()=>showSettings(id("settings-button")));

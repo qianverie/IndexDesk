@@ -162,7 +162,8 @@ def read_source_options(data):
 
 def save_source_options(data, instance, tool=None):
     options = read_source_options(data)
-    options["instance"] = instance
+    if instance is not None:
+        options["instance"] = instance
     if tool is not None:
         options["es"] = tool
     temporary = None

@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from overview_fixture import make_es, overview_fixture
-from catalog import PORTABLE_INSTANCE, read_source_options
+from catalog import PORTABLE_INSTANCE, read_source_options, save_source_options
 
 
 class OverviewRefreshTests(unittest.TestCase):
@@ -30,6 +30,20 @@ class OverviewRefreshTests(unittest.TestCase):
         self.api._window = Mock()
         self.api._window.create_file_dialog.return_value = [str(exe)]
         return self.api.configure_index_source(instance, self.api.pick_index_tool(), verify=True)
+
+    def test_partial_configuration_merges_latest_disk_values(self):
+        data = self.api._source.data
+        exe = make_es(self.base)
+        # The live source still has the startup instance and a missing tool.
+        save_source_options(data, "saved-instance", str(exe))
+        saved = self.api.configure_index_source("", None)
+        self.assertEqual((saved["source"], saved["indexTool"]), ("", str(exe)))
+        self.assertEqual(read_source_options(data), {"instance": "", "es": str(exe)})
+
+        save_source_options(data, "newer-instance", str(exe))
+        cleared = self.api.configure_index_source(None, "")
+        self.assertEqual((cleared["source"], cleared["indexTool"]), ("newer-instance", ""))
+        self.assertEqual(read_source_options(data), {"instance": "newer-instance", "es": ""})
 
     def test_missing_tool_offline_instance_and_online_export_failure(self):
         missing = self.refresh(expected="error", explicit_connection=True)

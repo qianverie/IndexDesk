@@ -1361,7 +1361,9 @@ class Desktop:
             raise ValueError("请选择本机的 es.exe 文件。")
         with self._lock:
             source = self._source
-            stored = read_source_options(source.data)
+            # An untouched connection verifies the running source, including CLI overrides.
+            # For edits, merge the untouched field with its latest value on disk.
+            stored = {} if instance is None and path is None else read_source_options(source.data)
             current_instance = stored.get("instance", source.instance)
             active_tool = str(source.es_path or "")
             current_tool = stored.get("es", active_tool)

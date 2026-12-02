@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from overview_fixture import make_es, overview_fixture
 from catalog import PORTABLE_INSTANCE, read_source_options
+from main import main
 
 
 LAYOUT = """grid => {
@@ -290,6 +291,65 @@ def audit_partial_save(browser, base, output, field):
         page.close()
 
 
+def audit_cli_connection(browser, base, output, instance):
+    base.mkdir()
+    disk = base / "profile" / "source.json"
+    original = json.dumps({"instance": "", "es": ""}, indent=3).encode("utf-8-sig")
+    exe = base / "tools" / "es.exe"
+
+    def from_command_line(catalog):
+        disk.write_bytes(original)
+        make_es(base)
+        # Keep auto-discovery local and offline, even on machines with es.exe on PATH.
+        copy2(exe, catalog.data)
+        (catalog.data / "offline").touch()
+        exe.with_name("offline").touch()
+        argv = ["main.py", "--data-dir", str(catalog.data), "--es", str(exe)]
+        if instance:
+            argv.extend(["--instance", instance])
+        with patch.object(sys, "argv", argv), patch("launcher_signal.LauncherSignal") as signal, \
+                patch("desktop.Desktop.run", autospec=True) as run:
+            signal.return_value.existing = False
+            main()
+        return run.call_args.args[0]
+
+    with overview_fixture(base, create_desktop=from_command_line) as (api, _):
+        api._window = Mock(native=None)
+        calls = []
+
+        def rpc(name, args):
+            result = getattr(api, name)(*args)
+            if name in ("configure_index_source", "refresh"):
+                calls.append((name, args, result))
+            return result
+
+        page, errors = overview_page(browser, base, api, rpc)
+        page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
+        page.wait_for_function("()=>state.data?.appsReady && !state.activeJob && !requestingRefresh")
+        calls.clear()
+        exe.with_name("offline").unlink()
+        page.locator('[data-do="overview"]').click()
+        page.get_by_role("button", name="连接 Everything").click()
+        assert page.locator("#source").input_value() == instance
+        assert page.locator("#index-tool").inner_text() == str(exe)
+        page.get_by_role("button", name="保存设置").click()
+        page.wait_for_function("()=>!settingsDialog.open || !id('index-source-error').hidden")
+        assert not page.locator("#settings").is_visible(), page.locator("#index-source-error").inner_text()
+        page.wait_for_function("()=>state.data?.ready && !state.activeJob && !requestingRefresh")
+        assert [(name, args) for name, args, _ in calls] == [
+            ("configure_index_source", [None, None, True]), ("refresh", [instance, False, False, True])]
+        saved, started = (result for _, _, result in calls)
+        assert saved["everythingConnected"] and (saved["source"], saved["indexTool"]) == (instance, str(exe))
+        assert started["status"] == "running" and api.job()["status"] == "done"
+        assert exe.with_name("exports.txt").read_text().splitlines() == [instance or "(default)"]
+        assert disk.read_bytes() == original
+        assert not errors and not page.evaluate("redNotices"), errors
+        page.screenshot(path=output / f"{base.name}.png")
+        print(f"PASS untouched CLI connection: tool={exe}, export instance={instance or '(default)'}, "
+              f"one verified refresh, retained {len(original)} source.json bytes", flush=True)
+        page.close()
+
+
 def audit(base, output):
     allowed = {"preferences","system_pages","set_chrome","summary","refresh","job","page","dashboard",
                "organizer_workspace","organizer_thumbnail","organizer_history","browse_locations","storage_volumes",
@@ -311,6 +371,8 @@ def audit(base, output):
 
         browser = pw.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
         print("Microsoft Edge", browser.version, flush=True)
+        for instance in ("", "WorkIndex"):
+            audit_cli_connection(browser, base / ("cli-" + (instance or "default")), output, instance)
         for field in ("preferences", "instance", "tool", "clear"):
             audit_partial_save(browser, base / field, output, field)
         audit_startup_save(browser, base / "startup", output)

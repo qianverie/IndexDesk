@@ -13,7 +13,7 @@ from library import Library, VIRTUAL_PREFIX
 
 
 @contextmanager
-def overview_fixture(base):
+def overview_fixture(base, *, create_desktop=None):
     catalog = Catalog(base / "profile")
     for folder in ("Desktop", "Downloads", "Documents"):
         (base / folder).mkdir()
@@ -37,7 +37,10 @@ def overview_fixture(base):
         stack.enter_context(patch("library.start_menu_directories", return_value=[]))
         stack.enter_context(patch("library.windows_apps", side_effect=lambda *a, **kw:{"apps":apps, "links":[]}))
         stack.enter_context(patch.dict(os.environ, {"LOCALAPPDATA":str(base / "local"), "APPDATA":str(base / "roaming")}))
-        api = Desktop(catalog, Library(catalog), Everything(catalog.data, "", base / "absent" / "es.exe"))
+        if create_desktop is None:
+            api = Desktop(catalog, Library(catalog), Everything(catalog.data, "", base / "absent" / "es.exe"))
+        else:
+            api = create_desktop(catalog)
         api._preferences.save({"pinned":pins})
         stack.callback(api._previews.shutdown)
         try:

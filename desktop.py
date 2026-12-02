@@ -20,6 +20,7 @@ from pathlib import Path
 
 from cleanup import Cleanup, file_disk_usage, identity as file_identity, locked_directories, metadata_handle, rename_object
 from mutation_policy import name_allowed, require_path
+from search_recycle import SearchRecycle
 from organizer import Organizer
 from organizer_rules import project_roots
 from cleanup_volumes import BROWSER_SETTINGS, browser_program, recycle_usage
@@ -621,7 +622,7 @@ class Desktop:
                 for source in sources:
                     if source["scope"]=="software" and source["owner"] in (name+" 网页缓存",name+" 脚本编译缓存"):
                         source["manager"]={"key":key,"name":name,"url":url}
-        return {"rows":rows, "held":self._cleanup.held(), "kept":kept,
+        return {"rows":rows, "held":[*self._cleanup.held(),*self._search_journal().rows()], "kept":kept,
                 "sources":sources,
                 "coverage":{"audit":audit,"drives":drives,"indexedDrives":list(counts),"indexedCount":sum(counts.values()),
                             "indexedAt":local_date(stamp) if stamp else "", "recycle":bins,
@@ -675,11 +676,22 @@ class Desktop:
             if ticket in self._cleanup_copy_jobs:
                 self._cleanup_copy_jobs[ticket].set()
 
+    def _cleanup_locations(self,results):
+        if not results:
+            return results
+        rows={r["id"]:r for r in self._cleanup.held({r["id"] for r in results})}
+        for result in results:
+            row=rows.get(result["id"],{})
+            for key in ("heldCount","heldBytes","unknownCount","unknownBytes"):
+                if key in row:
+                    result[key]=row[key]
+        return results
+
     def cleanup_apply(self,ids,action):
         if not isinstance(ids,list) or not all(isinstance(k,str) and len(k)==32 for k in ids):
             raise ValueError("无效清单")
         if action=="move":
-            return self._cleanup.move(ids)
+            return self._cleanup_locations(self._cleanup.move(ids))
         if action=="clean":
             # Only finalize entries that this invocation staged. Older quarantine entries stay separate.
             with self._cleanup.lock:
@@ -688,8 +700,13 @@ class Desktop:
                 finished=self._cleanup.finish(staged,"recycle") if staged else []
                 for row in finished:
                     if not row["ok"]:
-                        row["reason"]="已移入隔离区，可在隔离区查看。"+row["reason"]
-                return [*finished,*(r for r in moved if not r["ok"])]
+                        row["reason"]=("已核验留在隔离区。" if row.get("heldCount") else "位置待查，已保留记录。")+row["reason"]
+                return [*finished,*self._cleanup_locations([r for r in moved if not r["ok"]])]
+        if action=="export":
+            folder=self.organizer_choose_folder()
+            if not folder:
+                return self._cleanup_locations([{"id":key,"ok":False,"reason":"已取消选择目录"} for key in ids])
+            return self._cleanup.finish(ids,action,folder)
         return self._cleanup.finish(ids,action)
 
     def storage_volumes(self):
@@ -913,6 +930,17 @@ class Desktop:
             return access
         raise ValueError("文件受保护或当前无法核实身份")
 
+    def _guard_search_path(self,path):
+        require_path(path)
+        if project_roots(self._projects,path.parents) or self._projects.owners_for_files([str(path)]):
+            raise ValueError("已关联工程的文件受保护")
+
+    def _search_journal(self):
+        return SearchRecycle(self._cleanup,self._guard_search_path)
+
+    def bento_restore_search(self,key):
+        return self._search_journal().restore(key)
+
     def bento_shell_action(self,action,source,key,access=None,value="",mutation_access=None):
         if source=="project":
             with closing(self._projects.connect()) as db:
@@ -929,13 +957,16 @@ class Desktop:
             item=self._item(key)
             path=item.path
         else: raise ValueError("无效的项目来源")
+        if action in {"native","readonlyMenu"}:
+            import windows_shell
+            command=windows_shell.readonly_menu()
+            if command not in {"locate","copy"}:
+                return
+            action=command
         if action=="locate" and local_path(path):
             subprocess.Popen(["explorer.exe","/select,",path])
             return True
         if action=="copy": return self._clipboard(path)
-        if action=="native":
-            import windows_shell
-            return windows_shell.context_menu(path)
         if action=="elevate" and source=="library" and item.kind=="应用" and local_path(path) and Path(path).suffix.lower() in (".exe",".lnk"):
             return os.startfile(path,"runas")
         if action not in {"rename","recycle"}:
@@ -950,50 +981,24 @@ class Desktop:
             new=old.with_name(value)
             require_path(new)
         else:
-            new=old.with_name(".indexdesk-search-"+secrets.token_hex(16)+old.suffix)
-        with locked_directories(old.parent):
-            require_path(old)
-            if action=="rename":
-                require_path(new)
-            if project_roots(self._projects,old.parents) or self._projects.owners_for_files([path]):
-                raise ValueError("已关联工程的文件受保护")
+            new=None
+        with self._cleanup.lock, locked_directories(old.parent):
             with metadata_handle(old,exclusive=True) as handle:
-                signature=file_identity(handle)[0]
+                self._guard_search_path(old)
+                signature,amount=file_identity(handle)
                 if not hmac.compare_digest(self._mutation_access(path,signature),mutation_access):
                     raise ValueError("文件自搜索后已被替换或修改")
-                if str(old)==str(new):
-                    return str(old)
-                rename_object(handle,new)
-            if action=="recycle":
-                import windows_shell
-                def verify():
-                    with metadata_handle(new) as handle:
-                        if file_identity(handle)[0]!=signature:
-                            raise ValueError("待回收文件身份已变化")
-                try:
-                    windows_shell.recycle(new,verify=verify)
-                except (OSError,ValueError) as error:
-                    try:
-                        with metadata_handle(new,exclusive=True) as handle:
-                            if file_identity(handle)[0]!=signature:
-                                raise ValueError("暂存文件身份已变化")
-                            rename_object(handle,old)
-                    except (OSError,ValueError):
-                        raise ValueError(f"无法确认回收或复位，请检查暂存位置：{new}") from error
-                    raise
-        from dataclasses import replace
-        file_key="file:"+str(old).lower()
-        with self._library._shortcut_lock, closing(self._library.connect()) as db, db:
-            exists=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='entries'").fetchone()
-            row=db.execute("SELECT key,name,kind,category,extension,path,target,preview,area,size,modified FROM entries WHERE key=?",(file_key,)).fetchone() if exists else None
-            if row:
-                from library import Entry, FILE_TYPES
-                db.execute("DELETE FROM entries WHERE key=?",(file_key,))
                 if action=="rename":
-                    ext=format_extension(str(new))
-                    if ext in FILE_TYPES:
-                        entry=replace(Entry(*row),key="file:"+str(new).lower(),name=new.name,extension=ext,path=str(new),preview=str(new),category=FILE_TYPES[ext])
-                        self._library.insert(db,[entry.values()])
+                    require_path(new)
+                    if str(old)==str(new):
+                        return str(old)
+                    rename_object(handle,new)
+                else:
+                    journal=self._search_journal()
+                    journal_key,staged=journal.stage(old,handle,signature,amount)
+            if action=="recycle":
+                journal.submit(journal_key,old,staged,signature)
+        self._library.sync_file_paths([old,new] if action=="rename" else [old], bento=True)
         self._preferences.file_changed(str(old), str(new) if action=="rename" else None)
         return str(new) if action=="rename" else True
 
@@ -1007,25 +1012,8 @@ class Desktop:
         return keep
 
     def _organizer_index(self,result):
-        from library import Entry
-        from organizer_fs import physical
         try:
-            paths=[p for p in self._organizer.affected_paths(result["id"]) if format_extension(str(p)) in FILE_TYPES]
-            if not paths:return result
-            with self._library._shortcut_lock, closing(self._library.connect()) as db, db:
-                db.execute("BEGIN IMMEDIATE")
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='entries'").fetchone():return result
-                self._library.enable_file_search_updates(db)
-                for path in paths:
-                    ext=format_extension(str(path))
-                    key="file:"+str(path).lower()
-                    real=physical(path)
-                    if not real.exists():db.execute("DELETE FROM entries WHERE key=?",(key,))
-                    elif real.is_file():
-                        info=real.stat()
-                        entry=Entry(key,path.name,"文件",FILE_TYPES[ext],ext,str(path),"",str(path),"整理收件箱",
-                                    info.st_size,datetime.fromtimestamp(info.st_mtime,timezone.utc).isoformat())
-                        self._library.insert(db,[entry.values()])
+            self._library.sync_file_paths(self._organizer.affected_paths(result["id"]))
         except (OSError,sqlite3.Error) as error:
             result["issues"].append({"path":"文件库索引","detail":"文件操作已记录，请更新索引："+str(error)})
         return result
@@ -1414,7 +1402,7 @@ class Desktop:
         def update():
             if self._preferences.read()["tray_reminders"]:
                 if self._tray is None:
-                    self._tray=InboxTray(form,SCREEN/"IndexDesk.ico",self._organizer.desktop_suggestions)
+                    self._tray=InboxTray(form,SCREEN/"IndexDesk.ico",self._organizer.desktop_suggestions,self._preferences)
             elif self._tray is not None:
                 self._tray.dispose()
                 self._tray=None
@@ -1478,7 +1466,7 @@ class Desktop:
                             self.project_attach,self.project_create_and_attach,self.pick_project_directory,
                             self.project_detach,self.open_project_root)
         self._window.expose(self.bento_shell_action,self.bento_project_action,self.bento_archived_projects,self.bento_hidden_apps)
-        self._window.expose(self.bento_library_mutation_access)
+        self._window.expose(self.bento_library_mutation_access,self.bento_restore_search)
         self._window.expose(self.disk_search,self.disk_file_action,self.pick_index_tool,self.configure_index_source)
         self._window.expose(self.asset_status,self.scan_assets,self.asset_search,self.asset_preview)
         if background:
@@ -1487,8 +1475,12 @@ class Desktop:
         self._window.events.shown += self._style_window
         self._window.events.loaded += self._sync_tray
         self._window.events.closing += self._close
+        stop_search = threading.Event()
+        threading.Thread(target=self._library.maintain_search, args=(stop_search,),
+                         name="file-index-maintenance", daemon=True).start()
         try:
             webview.start(start_hook, gui="edgechromium", private_mode=True, icon=str(SCREEN / "IndexDesk.ico"))
         finally:
+            stop_search.set()
             self._playback.close()
             self._previews.shutdown(wait=False, cancel_futures=True)

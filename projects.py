@@ -23,7 +23,7 @@ from manifest_projects import discover_manifests, MODEL_SUPPORT
 from project_media_tags import associations,project_names,read_clues,sync_media_tags
 from project_image_matches import file_stamp, preview as picture_preview, sync_pictures, valid_pair
 import project_video_matches as video_matches
-from library import FILE_TYPES, SYSTEM_AREAS, excluded, local_path
+from library import FILE_TYPES, SYSTEM_AREAS, excluded, local_path, shell_folder
 from media_preview import can_read
 from markdown_assets import document_references
 from source_projects import discover_source_roots
@@ -65,6 +65,22 @@ REAPER_PATH = re.compile(r"""(?:"([^"]*)"|'([^']*)'|`([^`]*)`|([^\s"'`]+))(?=\s|
 ROLE = re.compile(r"[ _.-]*(?:[-_ .](?:v\d+[\d.]*|final|draft|preview|cover|export|assets?|notes?)|需求|草图|预览图?|封面|成品|图标包|素材包|策划|录屏|说明|最终版|初稿|[-_ .][Rr]\d+)$", re.I)
 GENERIC = {"readme", "license", "changelog", "index", "main", "scene", "untitled", "document", "setup", "model", "截图", "参考图", "新建", "未命名", "最终版"}
 NOISE = {"steamapps", "epic games", "windowsapps", "appdata", "desktop-runtime", "app.asar.unpacked", "3rdparty", "thirdparty", "aicache"}
+
+
+def check_project_root(db, project_id, root, inboxes):
+    shared = {Path.home(), *map(Path, inboxes)}
+    for key, folder in (("Desktop", "Desktop"), ("{374DE290-123F-4565-9164-39C4925E467B}", "Downloads"),
+                        ("Personal", "Documents"), ("My Pictures", "Pictures"), ("My Music", "Music"),
+                        ("My Video", "Videos")):
+        shared.add(shell_folder(key, Path.home() / folder))
+    if public := os.environ.get("PUBLIC"):
+        shared.update((Path(public), shell_folder("Common Desktop", Path(public) / "Desktop", public=True)))
+    if root == Path(root.anchor) or root in shared or root.name.casefold() in GENERIC | SHARED_FOLDERS:
+        raise ValueError("公共目录或收件箱不能用作工程专属目录")
+    for kind, anchor in db.execute("SELECT kind,anchor FROM project WHERE id<>? AND anchor<>''", (project_id,)):
+        other = Path(anchor)
+        if root == (other.parent if kind == "候选项目" else other):
+            raise ValueError("此目录与其他工程共用")
 
 
 def change_clock(stream,info):
@@ -1336,6 +1352,12 @@ class Projects:
         pid="manual:"+hashlib.sha256(identity.encode("utf8")).hexdigest()
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if anchor:
+                try:
+                    rules = json.loads((self.catalog.data / "organizer-rules.json").read_text("utf-8-sig"))
+                except FileNotFoundError:
+                    rules = {}
+                check_project_root(db, pid, Path(anchor), rules.get("inboxes", []))
             db.execute("INSERT OR IGNORE INTO project VALUES (?,?,?,?,?)",
                        (pid,name,"手动项目",anchor,datetime.now(timezone.utc).isoformat()))
             self._attach_member(db,pid,path)

@@ -217,7 +217,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
       const entries=key==="cache"?rows.filter(r=>sourceMap.has(keyOf(r))):tabRows(key);
       const files=entries.reduce((n,r)=>n+(r.group?(r.members??0):1),0);
       const unknown=entries.filter(r=>r.group && r.members==null).length;
-      const count=key==="kept"?entries.length+" 条记录":files.toLocaleString()+" 个文件"+(unknown?" · "+unknown+" 个目录未计数":"");
+      const count=key==="held"?entries.filter(r=>!r.unavailable).length+" 项已隔离 · "+entries.filter(r=>r.unknownCount).length+" 项待查"+(entries.some(r=>r.search)?" · 含搜索恢复记录":""):key==="kept"?entries.length+" 条记录":files.toLocaleString()+" 个文件"+(unknown?" · "+unknown+" 个目录未计数":"");
       const b=button("",()=>{stopCopies();tab=key;selected=key==="held"?heldSelection:cacheSelection;filter="";render();});
       b.setAttribute("aria-label",title+" · "+count);
       b.append(icon(tabIcons[key]),el("span",title),el("small",count));
@@ -279,7 +279,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     const content=list(), actions=commandBar();
     if(pageHost && tab==="cache")content.classList.add("clean-bricks");
     const source=tab==="cache"?rows.filter(r=>sourceMap.has(keyOf(r)) && (scope==="all"||r.scope===scope)):tabRows(tab);
-    const selectable=r=>tab==="cache"?canMove(r):tab==="held" && !!r.id && !r.unavailable;
+    const selectable=r=>tab==="cache"?canMove(r):tab==="held" && !!r.id && !r.unavailable && !r.search;
     if(tab==="review") {
       for(const [key,label] of [["size","占用最大"],["last","最早主动打开"],["opens","主动打开最少"]]){
         const sort=button(label,()=>{order=key;render();});
@@ -295,7 +295,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     selectionCount.setAttribute("aria-atomic","true");
     const all=button("选择全部结果",()=>{for(const r of options)selected.add(r.id);draw();});
     const none=button("取消选择",()=>{selected.clear();draw();all.focus();});
-    const verbs=tab==="cache"?[["move","隔离"],["clean","移入回收站"]]:[["restore","恢复"],["recycle","移入回收站"]];
+    const verbs=tab==="cache"?[["move","隔离"],["clean","移入回收站"]]:[["restore","恢复"],["export","导出"],["recycle","移入回收站"]];
     const commands=verbs.map(([action,label])=>{
       const b=button(label,()=>confirmAction(action));
       b.setAttribute("aria-describedby",selectionCount.id);
@@ -331,7 +331,8 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
         b.append(el("strong",name),el("span",amount));
         if(tab==="cache")b.firstElementChild.prepend(el("span",statusNames[row.kind]||"状态未知","clean-file-status"));
         if(row.reason)b.append(el("small",row.reason));
-        if(tab==="held" && (row.purging||row.unavailable))b.append(el("small",row.unavailable?"无法确认隔离位置，记录已保留。":"旧清理中断，可复核剩余缓存。"));
+        if(tab==="held" && row.search)b.append(el("small","搜索恢复记录 · "+searchStatus(row)));
+        else if(tab==="held" && (row.purging||row.unavailable))b.append(el("small",row.unavailable?"无法确认隔离位置，记录已保留。":"旧清理中断，可复核剩余缓存。"));
         b.append(el("small",row.path,"cleanup-path"));
         line.append(b);
         if(tab==="kept") line.append(button("取消保留",async()=>{await api.cleanup_keep(row.path,row.access,false);cleanupScanSession.invalidate();await load();}));
@@ -418,6 +419,11 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     search.oninput=()=>{filter=search.value;draw();};
     const descriptions={review:"查看用途和项目关联，再决定是否保留。",protect:"已从清理范围排除。打开文件可以查看保护原因。",held:"可恢复到原位置，或移入 Windows 回收站。",kept:"你标记的保留项会在每次清理前重新核对。"};
     const top=sectionHeading(titles[tab],descriptions[tab]);
+    if(tab==="held"){
+      const amount=(records,key)=>records.length+" 项 · "+fmt(records.reduce((n,r)=>n+(r[key]||0),0));
+      top.append(fields([["已核验留在隔离区",amount(held.filter(r=>r.heldCount),"heldBytes")],
+        ["位置待查（记录占用）",amount(held.filter(r=>r.unknownCount),"unknownBytes")]]));
+    }
     if(tab==="cache"){
       top.classList.add("clean-scan-summary");
       const total=report.reduce((sum,s)=>sum+s.eligibleBytes,0);
@@ -469,10 +475,25 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     const blocks=[top,toolbar];if(controls.childElementCount)blocks.push(controls);blocks.push(content);
     page(blocks,["cache","held"].includes(tab)?actions:null,true);draw();
   }
+  function searchStatus(row){
+    return ({staged:"暂存对象已核验，可复位原名",unknown:"位置待查",original:"已核验原位置",bin:"已核验回收站对象"})[row.status];
+  }
   function showHeld(row){
-    const notice=row.unavailable?"无法确认隔离位置，记录已保留。":row.purging?"旧清理中断，可复核剩余缓存。":"已隔离，可恢复到原位置。";
-    page([sectionHeading(sourceName(row),notice),fields([[row.group?"缓存目录":"文件名",row.name],["原位置",row.path],
-      ["隔离位置",row.location||""],["记录的隔离占用",fmt(row.allocated)]])],commandBar(button("返回隔离区",resumeOverview)));
+    const notice=row.search?searchStatus(row):row.unavailable?"无法确认隔离位置，记录已保留。":row.purging?"旧清理中断，可复核剩余缓存。":"已隔离，可恢复到原位置，或导出到同卷安全目录。";
+    const actions=commandBar(button("返回隔离区",resumeOverview));
+    if(row.search){
+      actions.append(button("核验并复位原名",async()=>{
+        try{await api.bento_restore_search(row.id);cleanupScanSession.invalidate();await load();}
+        catch(e){statePage("未能复位原名",String(e),button("返回记录",()=>showHeld(row)));}
+      }));
+      actions.append(button("打开回收站",()=>api.open_system_page("recycle")));
+    }
+    const info=[[row.group?"缓存目录":"文件名",row.name],["原位置",row.path],["暂存位置",row.location||""],
+      ["记录的占用",fmt(row.allocated)]];
+    if(row.receipt)info.push(["Shell 回执位置",row.receipt]);
+    if(row.exportTarget)info.push(["导出记录位置",row.exportTarget]);
+    if(row.search && ["bin","unknown"].includes(row.status))info.push(["恢复方法","在 Windows 回收站按暂存名和原目录找到该项并还原，再点「核验并复位原名」。"]);
+    page([sectionHeading(sourceName(row),notice),fields(info)],actions);
   }
   async function details(item){
     const leave=initialFile?(back ? returnToCaller : ()=>dialog.close()):resumeOverview;
@@ -521,7 +542,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     const ids=files.map(file=>file.id);
     if(!ids.length)return;
     const total=files.reduce((a,r)=>a+(r.allocated||0),0);
-    const label={move:"移入隔离区",clean:"移入回收站",restore:"恢复到原位置",recycle:"移入回收站"}[action];
+    const label={move:"移入隔离区",clean:"移入回收站",restore:"恢复到原位置",export:"导出到安全目录",recycle:"移入回收站"}[action];
     const review=list();
     const reviewBox=el("details",undefined,"clean-review");
     reviewBox.ontoggle=()=>{
@@ -538,7 +559,7 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
     };
     reviewBox.append(el("summary","查看完整清单（"+files.length+" 项）"),review);
     const recycleNote="确认后会重新检查保护和占用状态。移入 Windows 回收站的内容仍占用磁盘，回收失败会保留隔离记录。";
-    const notes={clean:recycleNote,recycle:recycleNote,move:"文件仍占用磁盘，可在隔离区恢复。",restore:"原位置有同名文件时会跳过。"};
+    const notes={clean:recycleNote,recycle:recycleNote,move:"文件仍占用磁盘，可在隔离区恢复。",restore:"原位置有同名文件时会跳过。",export:"选择同卷目录后按身份移出隔离区。目标已有同名项时跳过。"};
     const heading=sectionHeading(label,notes[action]);
     const amountSummary=el("strong",files.length+" 项 · "+fmt(total));
     amountSummary.id=panelId+"-amount";
@@ -559,15 +580,17 @@ window.openStorageCleanup = function(c, initialFile, back, pageHost) {
           const result=await api.cleanup_apply(ids,action);
           const done=result.filter(r=>r.ok),failed=result.filter(r=>!r.ok);
           const doneBytes=done.reduce((sum,r)=>sum+r.bytes,0);
-          const heldBytes=failed.reduce((sum,r)=>sum+(r.heldBytes||0),action==="move"?doneBytes:0);
+          const heldBytes=result.reduce((sum,r)=>sum+(r.heldBytes||0),0);
           const requested=new Map(files.map(f=>[f.id,f]));
           const skippedBytes=r=>Math.max(0,(requested.get(r.id)?.allocated||0)-(r.bytes||0));
           const unfinished=failed.reduce((sum,r)=>sum+skippedBytes(r),0);
           message=label+" "+done.length+" 项 · 未完成 "+failed.length+" 项";
           if(current()){
             const amounts=[["确认时所选",files.length+" 项 · "+fmt(total)],
-              ["所选项仍在隔离区（按记录）",fmt(heldBytes)]];
+              ["已核验留在隔离区",result.reduce((n,r)=>n+(r.heldCount||0),0)+" 项 · "+fmt(heldBytes)],
+              ["位置待查",result.reduce((n,r)=>n+(r.unknownCount||0),0)+" 项 · "+fmt(result.reduce((n,r)=>n+(r.unknownBytes||0),0))]];
             if(action==="clean" || action==="recycle")amounts.push(["已移入回收站",fmt(doneBytes)]);
+            if(action==="export")amounts.push(["已导出",fmt(doneBytes)]);
             if(action==="restore")amounts.push(["已恢复到原位置",fmt(doneBytes)]);
             if(failed.length)amounts.push(["未完成部分（按确认时估算）",fmt(unfinished)]);
             const log=list();

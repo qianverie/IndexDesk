@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import {mkdir,mkdtemp,readFile,rename,rm,writeFile} from "node:fs/promises";
+import {execFileSync} from "node:child_process";
+import {fileURLToPath} from "node:url";
 import {homedir} from "node:os";
 import {join} from "node:path";
 
@@ -53,6 +55,15 @@ export async function audit({run,until,click,type,send}){
     assert.equal(await readFile(file,"utf8"),"replacement");
     assert.equal(await readFile(old,"utf8"),"old identity");
     await find(protectedFile);
+    const point=await run((root,card)=>{
+      const box=document.querySelector(root).shadowRoot.querySelector(card).getBoundingClientRect();
+      return {x:box.x+box.width/2,y:box.y+box.height/2};
+    },root,card);
+    for(const type of ["mousePressed","mouseReleased"]){
+      await send("Input.dispatchMouseEvent",{...point,type,button:"right",modifiers:8,clickCount:1});
+    }
+    execFileSync(process.env.INDEXDESK_TEST_PYTHON,["-B",fileURLToPath(new URL("./shell-menu-dismiss.py",import.meta.url)),
+      process.env.INDEXDESK_TEST_HWND],{windowsHide:true,timeout:10000});
     await menu();
     const labels=await run(root=>Array.from(document.querySelector(root).shadowRoot.querySelectorAll(".b31-menu button"),
       b=>b.querySelector("span")?.textContent),root);

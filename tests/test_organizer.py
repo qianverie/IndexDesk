@@ -2,6 +2,7 @@ import json
 from contextlib import closing
 import os
 from pathlib import Path
+import subprocess
 from subprocess import TimeoutExpired
 import sys
 import tempfile
@@ -14,6 +15,7 @@ from organizer import Organizer
 from organizer_fs import RecycleItemMissing, locked_rename, physical, restore_bin, stamp
 from organizer_rules import defaults
 from projects import Projects
+import organizer_win32 as win32
 
 
 class Catalog:
@@ -43,6 +45,116 @@ class OrganizerTests(unittest.TestCase):
     def operations(self,batch):
         with closing(self.org.connect()) as db:
             return [json.loads(row[0]) for row in db.execute("SELECT record FROM operation WHERE batch=? ORDER BY rowid",(batch,))]
+
+    def cross_fixture(self):
+        vault = self.inbox.parent / "mock-shell"
+        vault.mkdir()
+        def recycle(path, *, verify):
+            verify()
+            Path(path).rename(vault / Path(path).name)
+        self.enterContext(patch("organizer.recycle", side_effect=recycle))
+        self.enterContext(patch("organizer.restore_bin", side_effect=RecycleItemMissing("fixture")))
+        self.enterContext(patch("organizer.same_volume", return_value=False))
+
+    def test_protected_ntfs_copy_and_restore_dacl_before_bytes(self):
+        self.cross_fixture()
+        src = self.file("restricted.txt")
+        subprocess.run(["icacls", str(src), "/inheritance:r", "/grant:r", os.environ["USERNAME"] + ":F"],
+                       check=True, capture_output=True)
+        with win32.metadata_handle(src,add_member=win32.READ_CONTROL) as h, win32.security(h) as (_, expected, protected):
+            self.assertTrue(protected)
+        initial = []
+        def check_creation(handle, acl):
+            with win32.security(handle) as (_, digest, protected):
+                self.assertTrue(protected)
+                self.assertNotEqual(digest, expected)  # protected owner-only creation descriptor
+            initial.append(True)
+            win32.install_dacl(handle, acl)
+        with patch("organizer_fs.install_dacl", side_effect=check_creation):
+            batch = self.process("archive")
+            self.assertEqual(batch["done"], 1, batch)
+            op = self.operations(batch["id"])[0]
+            with win32.metadata_handle(Path(op["final"]),add_member=win32.READ_CONTROL) as h:
+                win32.verify_copy_dacl(h, expected)
+            # The fallback restore cannot copy bytes to a destination without ACL support.
+            with patch("organizer_fs.require_dacl_volume", side_effect=ValueError("no persistent ACLs")):
+                result = Organizer(self.org.data, None, self.projects).undo(batch["id"])
+            self.assertTrue(result["undoable"])
+            self.assertFalse(src.exists())
+            self.assertTrue(Path(op["final"]).exists())
+            self.assertFalse(Organizer(self.org.data, None, self.projects).undo(batch["id"])["undoable"])
+        self.assertEqual(len(initial), 2)
+        self.assertEqual(src.read_bytes(), b"fixture")
+        with win32.metadata_handle(src,add_member=win32.READ_CONTROL) as h:
+            win32.verify_copy_dacl(h, expected)
+
+    def test_copy_permission_failures_keep_source_and_support_retry(self):
+        self.cross_fixture()
+        src = self.file("copy.txt")
+        for function in ("require_dacl_volume", "install_dacl", "verify_copy_dacl"):
+            with self.subTest(function=function):
+                with patch("organizer_fs." + function, side_effect=ValueError(function)):
+                    batch = self.process("archive")
+                self.assertEqual(batch["done"], 0)
+                op = self.operations(batch["id"])[0]
+                self.assertIn(function, op["error"])
+                self.assertEqual(src.read_bytes(), b"fixture")
+                tmp = Path(op["temporary"])
+                if tmp.exists():
+                    self.assertEqual(tmp.read_bytes(), b"")
+                self.assertFalse(Organizer(self.org.data,None,self.projects).undo(batch["id"])["undoable"])
+                self.assertFalse(tmp.exists())
+        self.assertEqual(self.process("archive")["done"], 1)
+
+    def test_interrupted_copy_requires_original_online_volume_even_when_temp_absent(self):
+        self.cross_fixture()
+        src = self.file("offline.txt")
+        with patch("organizer_fs.shutil.copyfileobj", side_effect=SystemExit("interrupted")), self.assertRaises(SystemExit):
+            self.process("archive")
+        batch = self.org.history()[0]["id"]
+        op = self.operations(batch)[0]
+        tmp = Path(op["temporary"])
+        detached = tmp.rename(tmp.with_name("detached"))
+        for missing in (True, False):
+            def volume(path):
+                if path == tmp.parent:
+                    if missing:
+                        raise OSError("drive offline")
+                    return ["replacement", op["targetVolume"][1]]
+                return win32.volume_id(path)
+            with patch("organizer.volume_id", side_effect=volume):
+                result = Organizer(self.org.data,None,self.projects).undo(batch)
+            self.assertTrue(result["undoable"])
+            self.assertEqual(self.operations(batch)[0]["state"], "cleanup_pending")
+            self.assertTrue(detached.exists())
+        detached.rename(tmp)
+        self.assertFalse(Organizer(self.org.data,None,self.projects).undo(batch)["undoable"])
+        self.assertFalse(tmp.exists())
+        self.assertEqual(src.read_bytes(), b"fixture")
+
+    def test_interrupted_publish_collision_cleans_only_owned_temporary(self):
+        self.cross_fixture()
+        src = self.file("race-cross.txt")
+        def occupy(source, target, signature, **kwargs):
+            target.write_bytes(b"external")
+            raise SystemExit("between intent and no-overwrite publication")
+        with patch("organizer.locked_rename", side_effect=occupy), self.assertRaises(SystemExit):
+            self.process("archive")
+        batch = self.org.history()[0]["id"]
+        op = self.operations(batch)[0]
+        self.assertEqual(op["state"], "publishing")
+        tmp = Path(op["temporary"])
+        reopened = Organizer(self.org.data,None,self.projects)
+        recycle = reopened.recycle_verified
+        def stop_after_cleanup(*args, **kwargs):
+            recycle(*args, **kwargs)
+            raise SystemExit("before final journal write")
+        with patch.object(reopened, "recycle_verified", side_effect=stop_after_cleanup), self.assertRaises(SystemExit):
+            reopened.undo(batch)
+        self.assertFalse(tmp.exists())
+        self.assertFalse(Organizer(self.org.data,None,self.projects).undo(batch)["undoable"])
+        self.assertEqual(Path(op["final"]).read_bytes(), b"external")
+        self.assertEqual(src.read_bytes(), b"fixture")
 
     def test_installer_waiting_period_confirmation_and_batch_undo(self):
         old=[self.file("releases.exe",b"setup"),self.file("driver.msi",b"driver")]
@@ -161,7 +273,10 @@ class OrganizerTests(unittest.TestCase):
         self.assertEqual(first["undone"],2,first)
         self.assertEqual([p.exists() for p in paths],[True,True,False])
         self.assertTrue(any("超时" in issue["detail"] for issue in first["issues"]))
-        self.assertEqual(self.org.undo(batch["id"])["undone"],3)
+        retried = self.org.undo(batch["id"])
+        self.assertEqual(retried["undone"],3)
+        self.assertEqual(retried["issues"], [])
+        self.assertTrue(all("undoNotice" not in op for op in self.operations(batch["id"])))
 
     def test_move_conflict_resume_and_exact_undo(self):
         p=self.file("下载 甲 [1],a.txt")
@@ -206,7 +321,10 @@ class OrganizerTests(unittest.TestCase):
     def test_project_link_is_virtual_and_reversible(self):
         p=self.file("星河项目-未命名.png")
         anchor=self.file("实际工程.blend")
-        pid=self.projects.create_and_attach("星河项目",str(self.inbox),str(anchor))
+        pid=self.projects.create_and_attach("星河项目","",str(anchor))
+        # A legacy catalog may already have a manual project rooted at an inbox.
+        with closing(self.projects.connect()) as db, db:
+            db.execute("UPDATE project SET anchor=? WHERE id=?", (str(self.inbox), pid))
         batch=self.process("link");self.assertEqual(batch["done"],1,batch)
         self.assertTrue(p.exists());self.assertTrue(self.projects.owners_for_files([str(p)]))
         result=self.org.scan()

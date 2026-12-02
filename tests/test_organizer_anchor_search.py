@@ -2,6 +2,8 @@
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+import sqlite3
+import threading
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -205,7 +207,7 @@ class AnchorAndSearchTests(unittest.TestCase):
             row = Entry("file:"+str(lost).lower(),lost.name,"文件","文档","txt",str(lost),"",str(lost),"fixture",0,"")
             self.library.insert(db,[row.values()])
             self.assertEqual(db.execute("SELECT count(*) FROM search_trigrams WHERE search_trigrams MATCH 'obsoleteword'").fetchone()[0], 1)
-        self.assertFalse(self.search("unindexed"))
+        self.assertEqual(self.search("unindexed"), {lost})
         statements = []
         connect = self.library.connect
 
@@ -217,7 +219,109 @@ class AnchorAndSearchTests(unittest.TestCase):
         with patch.object(self.library,"connect",side_effect=traced):
             self.assert_search_follows_move_and_undo()
         self.assertEqual(self.search("unindexed"), {lost})
-        self.assertEqual(sum("'rebuild'" in sql.lower() for sql in statements), 1)
+        self.assertFalse(any("'rebuild'" in sql.lower() for sql in statements))
+        self.assertTrue(self.library.migrate_search_batch(limit=1))
+        # Re-open between batches. Apply and undo while the committed cursor lies
+        # between the changed rows, including rowid reuse on the file writes.
+        self.library = Library(self.catalog)
+        self.desktop._library = self.library
+        self.assert_search_follows_move_and_undo()
+        while self.library.migrate_search_batch(limit=1):
+            self.assertEqual(self.search("unindexed"), {lost})
         with closing(self.library.connect()) as db, db:
             self.assertEqual(db.execute("SELECT count(*) FROM search_trigrams WHERE search_trigrams MATCH 'obsoleteword'").fetchone()[0], 0)
+            db.execute("INSERT INTO search_trigrams(search_trigrams,rank) VALUES ('integrity-check',1)")
+
+    def test_locked_writer_queues_completed_move_and_restarts(self):
+        self.rebuild_library()
+        group = self.proposal("asset")
+        with closing(self.library.connect()) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            batch = self.apply(group)
+            self.assertEqual(batch["done"], 1)
+            self.assertTrue((self.destination/self.shot.name).is_file())
+            with closing(sqlite3.connect(self.library.file_queue)) as queue:
+                self.assertEqual(queue.execute("SELECT count(*) FROM pending").fetchone()[0],1)
+        self.library = Library(self.catalog)
+        stop = threading.Event()
+        def finish():
+            stop.set()
+            return False
+        with patch.object(self.library, "migrate_search_batch", side_effect=finish):
+            self.library.maintain_search(stop)
+        self.assertEqual(self.search("poster"), {self.destination/self.shot.name})
+        with closing(sqlite3.connect(self.library.file_queue)) as queue:
+            self.assertEqual(queue.execute("SELECT count(*) FROM pending").fetchone()[0],0)
+
+    def test_interrupted_acknowledgement_never_reapplies_a_committed_job(self):
+        self.rebuild_library()
+        with closing(sqlite3.connect(self.library.file_queue)) as queue, queue:
+            queue.execute("""CREATE TRIGGER simulate_crash BEFORE DELETE ON pending
+                             BEGIN SELECT raise(ABORT,'interrupted'); END""")
+        self.library.sync_file_paths([self.shot],bento=True)
+        self.assertFalse(self.search("poster"))
+        with closing(sqlite3.connect(self.library.file_queue)) as queue, queue:
+            self.assertEqual(queue.execute("SELECT count(*) FROM pending").fetchone()[0],1)
+            queue.execute("DROP TRIGGER simulate_crash")
+        lib = Library(self.catalog)
+        with patch.object(lib,"_apply_file_paths",side_effect=AssertionError("job already committed")):
+            self.assertTrue(lib._apply_next_file_job())
+            self.assertFalse(lib._apply_next_file_job())
+
+    def test_backfill_rolls_back_partial_batch_and_tracks_shortcut_sync(self):
+        self.rebuild_library()
+        app = Entry("app:one","before-shortcut","应用","办公","","shell:one","","","",0,"")
+        with closing(self.library.connect()) as db, db:
+            db.execute("DROP TRIGGER file_search_insert")
+            db.execute("DROP TRIGGER file_search_delete")
+            self.library.insert(db, [app.values()])
+            db.execute("""CREATE TRIGGER fail_batch BEFORE UPDATE ON library_meta WHEN new.key='fts_cursor'
+                          BEGIN SELECT raise(ABORT,'interrupted'); END""")
+        with self.assertRaisesRegex(sqlite3.Error,"interrupted"):
+            self.library.migrate_search_batch(limit=1)
+        with closing(self.library.connect()) as db, db:
+            self.assertFalse(db.execute("SELECT 1 FROM library_meta WHERE key='fts_cursor'").fetchone())
+            db.execute("DROP TRIGGER fail_batch")
+        self.assertEqual(self.search("before-shortcut"), {Path(app.path)})
+        lib = Library(self.catalog)
+        self.assertTrue(lib.migrate_search_batch(limit=2))
+        changed = Entry("app:one","after-shortcut","应用","办公","","shell:two","","","",0,"")
+        with closing(lib.connect()) as reader:
+            reader.execute("BEGIN")
+            self.assertEqual(reader.execute("SELECT path FROM entries WHERE key=?", (app.key,)).fetchone()[0],app.path)
+            with (patch("library.menu_snapshot",return_value=({},"updated")), patch("library.openable_types",return_value={}),
+                  patch("library.package_registration_stamp",return_value="updated"),
+                  patch.object(lib,"resolve_apps",return_value=[changed.values()])):
+                self.assertTrue(lib.sync_shortcuts())
+            self.assertEqual(self.search("after-shortcut"), {Path(changed.path)})
+            self.assertFalse(lib.migrate_search_batch())
+            self.assertEqual(reader.execute("SELECT path FROM entries WHERE key=?", (app.key,)).fetchone()[0],app.path)
+        self.assertFalse(self.search("before-shortcut"))
+        self.assertEqual(self.search("after-shortcut"), {Path(changed.path)})
+        with closing(lib.connect()) as db, db:
+            db.execute("INSERT INTO search_trigrams(search_trigrams,rank) VALUES ('integrity-check',1)")
+
+    def test_legacy_bento_rename_and_recycle(self):
+        self.rebuild_library()
+        with closing(self.library.connect()) as db, db:
+            db.execute("DROP TRIGGER file_search_delete")
+            db.execute("DROP TRIGGER file_search_insert")
+        def mutate(action, path, name=""):
+            key = "file:" + str(path).lower()
+            token = self.desktop.bento_library_mutation_access(key)
+            return self.desktop.bento_shell_action(action, "library", key, None, name, token)
+        target = Path(mutate("rename",self.shot,"new-keyword.png"))
+        self.assertEqual(self.search("keyword"), {target})
+        self.assertFalse(self.search("poster"))
+        def recycle(path, *, verify, record_receipt, verify_result):
+            verify()
+            fake = self.root / "fixture-bin.png"
+            path.rename(fake)
+            record_receipt(fake)
+            verify_result(fake)
+        with patch("windows_shell.recycle",side_effect=recycle):
+            self.assertTrue(mutate("recycle",target))
+        self.assertFalse(self.search("keyword"))
+        self.assertFalse(self.library.migrate_search_batch())
+        with closing(self.library.connect()) as db, db:
             db.execute("INSERT INTO search_trigrams(search_trigrams,rank) VALUES ('integrity-check',1)")

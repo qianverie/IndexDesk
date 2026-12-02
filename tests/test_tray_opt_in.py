@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -67,7 +68,7 @@ class TrayTests(unittest.TestCase):
 
     def test_threshold_edges_cooldown_and_late_result(self):
         tray = self.enable()
-        with patch("tray.monotonic", return_value=100) as clock:
+        with patch("preferences.monotonic", return_value=100) as clock:
             tray.notify(30)
             tray.icon.ShowBalloonTip.assert_not_called()
             tray.notify(31)
@@ -87,6 +88,70 @@ class TrayTests(unittest.TestCase):
             with patch("tray.Thread") as thread:
                 tray.tick(None, None)
                 thread.assert_not_called()
+
+    def test_re_enable_and_restart_keep_cooldown(self):
+        with patch("preferences.time", return_value=200000) as wall, patch("preferences.monotonic", return_value=10) as ticks:
+            tray = self.enable()
+            tray.notify(31)
+            self.desktop.save_preferences({"tray_reminders":False})
+            self.enable().notify(31)
+            self.assertEqual(tray.icon.ShowBalloonTip.call_count,1)
+            self.desktop.save_preferences({"tray_reminders":False})
+            self.desktop._preferences = Preferences(self.data)
+            wall.return_value += 86399
+            reopened = self.enable()
+            reopened.notify(31)
+            self.assertEqual(tray.icon.ShowBalloonTip.call_count,1)
+            reopened.notify(0)
+            ticks.return_value += 1
+            reopened.notify(31)
+            self.assertEqual(tray.icon.ShowBalloonTip.call_count,2)
+
+    def test_backwards_wall_clock_and_in_session_jump(self):
+        with patch("preferences.time", return_value=200000) as wall, patch("preferences.monotonic", return_value=10) as ticks:
+            tray = self.enable()
+            tray.notify(31)
+            self.desktop.save_preferences({"tray_reminders":False})
+            self.desktop._preferences = Preferences(self.data)
+            wall.return_value -= 1000000
+            tray = self.enable()
+            tray.notify(31)
+            wall.return_value += 10000000
+            tray.notify(0)
+            tray.notify(31)
+            self.assertEqual(tray.icon.ShowBalloonTip.call_count,1)
+            ticks.return_value += 86400
+            tray.notify(0)
+            tray.notify(31)
+            self.assertEqual(tray.icon.ShowBalloonTip.call_count,2)
+
+    def test_notification_and_storage_failure(self):
+        tray = self.enable()
+        success = self.data / "tray-last-notice"
+        pending = self.data / "tray-pending-notice"
+        tray.notify(None)
+        with patch("preferences.os.replace",side_effect=OSError("read only")), self.assertLogs("tray"):
+            tray.notify(31)
+        tray.icon.ShowBalloonTip.assert_not_called()
+        self.assertFalse(success.exists() or pending.exists())
+        tray.icon.ShowBalloonTip.side_effect = RuntimeError("no shell")
+        with self.assertLogs("tray"):
+            tray.notify(31)
+        self.assertFalse(success.exists() or pending.exists())
+        tray.icon.ShowBalloonTip.side_effect = None
+        replace = os.replace
+        def fail_commit(src, dest):
+            if dest == success:
+                raise OSError("no space")
+            replace(src, dest)
+        with patch("preferences.os.replace",side_effect=fail_commit), self.assertLogs("tray"):
+            tray.notify(31)
+        self.assertTrue(pending.is_file())
+        self.assertFalse(success.exists())
+        self.desktop.save_preferences({"tray_reminders":False})
+        self.desktop._preferences = Preferences(self.data)
+        self.enable().notify(31)
+        self.assertEqual(tray.icon.ShowBalloonTip.call_count,2)
 
     def test_count_retries_after_database_lock(self):
         tray = self.enable()

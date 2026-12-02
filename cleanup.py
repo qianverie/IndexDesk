@@ -193,6 +193,9 @@ class Cleanup:
         self.groups = CacheGroups(self)
         with self.db() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS search_recycle(
+                    id TEXT PRIMARY KEY, original TEXT NOT NULL, stage TEXT NOT NULL,
+                    sig TEXT NOT NULL, size INTEGER NOT NULL, phase TEXT NOT NULL, receipt TEXT);
                 CREATE TABLE IF NOT EXISTS history(path TEXT PRIMARY KEY, opens INTEGER, last REAL);
                 CREATE TABLE IF NOT EXISTS keep(path TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS vault(id TEXT PRIMARY KEY, original TEXT, sig TEXT, size INTEGER);
@@ -200,8 +203,10 @@ class Cleanup:
                     id TEXT PRIMARY KEY REFERENCES vault(id) ON DELETE CASCADE);
             """)
             db.execute("BEGIN IMMEDIATE")
-            if "location" not in {row[1] for row in db.execute("PRAGMA table_info(vault)")}:
-                db.execute("ALTER TABLE vault ADD COLUMN location TEXT")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(vault)")}
+            for column in ("location","receipt","export_target","handoff"):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE vault ADD COLUMN {column} TEXT")
 
     def running_browsers(self):
         handle=kernel.CreateToolhelp32Snapshot(2,0)  # TH32CS_SNAPPROCESS
@@ -435,6 +440,21 @@ class Cleanup:
         with metadata_handle(path.parent,directory=True,add_member=4 if directory else 2):
             pass
 
+    def staging_dir(self, original):
+        if original.drive.casefold() == self.vault.drive.casefold():
+            return self.vault
+        profile = hashlib.sha256(os.fsencode(self.data.resolve())).hexdigest()[:24]
+        return original.parent / (".indexdesk-quarantine-" + profile)
+
+    def prepare_staging(self, original):
+        directory = self.staging_dir(original)
+        if directory == self.vault:
+            self.check_vault()
+        else:
+            with locked_directories(directory.parent):
+                directory.mkdir(mode=0o700, exist_ok=True)
+        return directory
+
     def vault_path(self,key,original,sibling):
         if len(key)!=32 or any(c not in "0123456789abcdef" for c in key):
             raise ValueError("隔离标识无效")
@@ -455,7 +475,7 @@ class Cleanup:
 
     def recorded_rename(self,key,original,handle,signature,amount):
         sibling=original.drive.casefold()!=self.vault.drive.casefold()
-        intended=self.vault_path(key,original,sibling)
+        intended=self.prepare_staging(original)/key
         for number in range(10000):
             target=intended if not number else intended.with_name(f"{intended.name} ({number})")
             self.record_move(key,original,signature,amount,sibling,target)
@@ -481,7 +501,7 @@ class Cleanup:
         for path in (*reversed(self.vault.parents), self.vault):
             if not os.path.lexists(win32_path(path)):
                 with locked_directories(path.parent):
-                    Path(win32_path(path)).mkdir(exist_ok=True)
+                    Path(win32_path(path)).mkdir(mode=0o700,exist_ok=True)
         with locked_directories(self.vault):
             pass
 
@@ -490,6 +510,8 @@ class Cleanup:
         if not stored:
             return base
         path = Path(stored)
+        if sibling and path.parent == self.staging_dir(original):
+            base = path.parent/key
         suffix = path.name.removeprefix(base.name)
         numbered=path.name.startswith(base.name) and re.fullmatch(r" \([1-9][0-9]{0,3}\)", suffix)
         if path.parent != base.parent or (path != base and not numbered):
@@ -534,106 +556,170 @@ class Cleanup:
                     results.append({"ok":False,"id":key,"name":path.name,"reason":str(error)})
         return results
 
-    def held(self):
+    def guard_export(self,target,*,directory):
+        require_path(target,file=not directory)
+        if target.is_relative_to(self.data) or self.is_vault_path(target):
+            raise ValueError("不能导出到应用数据或隔离位置")
+        mapping,kept,history,_=self.context()
+        for protected in (mapping,kept,history):
+            if any(target.is_relative_to(p) or (directory and p.is_relative_to(target)) for p in protected):
+                raise ValueError("导出位置已关联项目、固定或受保护")
+
+    def verified_bytes(self, path, manifest):
+        from cleanup_groups import bytes_used, snapshot, validate_manifest
+        with locked_directories(path.parent):
+            if isinstance(manifest,dict):
+                if manifest.get("version") != 1 or manifest.get("state") not in {"ready","purging"}:
+                    raise ValueError("隔离记录格式无法核实")
+                with metadata_handle(path,directory=True,reserve_name=True) as handle:
+                    actual=snapshot(path,path,None,handle,manifest,policy=False)
+                    validate_manifest(actual,manifest,manifest["state"]=="purging")
+                    return bytes_used(actual)
+            with metadata_handle(path) as handle:
+                plain_stream(handle,False)
+                signature,amount=identity(handle)
+                if signature!=manifest:
+                    raise ValueError("文件身份或内容已变化")
+                return amount
+
+    def measure(self, path, manifest, recorded):
+        try:
+            return {"heldBytes":self.verified_bytes(path,manifest),"heldCount":1}
+        except (OSError,ValueError,KeyError,TypeError):
+            return {"unknownBytes":recorded,"unknownCount":1}
+
+    def held(self,ids=None):
         with self.lock, self.db() as db:
             result=[]
-            query="SELECT v.id,original,size,sig,s.id IS NOT NULL,location FROM vault v LEFT JOIN sibling_vault s ON v.id=s.id"
-            for key,path,amount,raw,sibling,stored in db.execute(query):
+            query="""SELECT v.id,original,size,sig,s.id IS NOT NULL,location,receipt,export_target,handoff
+                     FROM vault v LEFT JOIN sibling_vault s ON v.id=s.id"""
+            for key,path,amount,raw,sibling,stored,receipt,exported,handoff in db.execute(query):
+                if ids is not None and key not in ids:
+                    continue
                 original=Path(path)
-                location=self.ledger_path(key,original,sibling,stored)
-                record=json.loads(raw)
-                available=True
                 try:
-                    location.lstat()
-                except FileNotFoundError:
-                    # A disconnected or reassigned disk must not erase its ledger.
+                    record=json.loads(raw)
+                    location=self.current_location(key,original,sibling,stored,handoff)
+                except (ValueError,TypeError):
+                    result.append({"id":key,"path":path,"name":original.name,"location":stored,
+                                   "allocated":amount,"unavailable":True,"unknownBytes":amount,"unknownCount":1,
+                                   "receipt":receipt,"reason":"无法核实旧隔离记录"})
+                    continue
+                stats=self.measure(location,record,amount)
+                if "unknownCount" in stats and not receipt and not os.path.lexists(win32_path(location)):
+                    # A crash may leave the journal one step behind an atomic rename.
                     try:
-                        directory=isinstance(record,dict)
-                        with metadata_handle(original,directory=directory) as handle:
-                            original_id=identity(handle,directory=directory)[0][0]
-                        if original_id==(record["dirs"][""] if directory else record[0]):
-                            db.execute("DELETE FROM vault WHERE id=?",(key,))
-                            continue
-                    except (ValueError,OSError):
+                        self.verified_bytes(Path(exported) if exported else original,record)
+                        db.execute("DELETE FROM vault WHERE id=?",(key,))
+                        continue
+                    except (ValueError,OSError,KeyError,TypeError):
                         pass
-                    available=False
-                except OSError:
-                    available=False
                 row={"id":key,"path":path,"location":str(location),"name":original.name,
-                     "allocated":amount,"unavailable":not available}
+                     "allocated":stats.get("heldBytes",amount),"unavailable":"unknownCount" in stats,
+                     "receipt":receipt,"exportTarget":exported,**stats}
                 if isinstance(record,dict):
-                    row.update(group=True,members=len(record["files"]),owner=record["owner"],purging=record["state"]=="purging")
+                    row.update(group=True,members=len(record.get("files") or {}),owner=record.get("owner",""),purging=record.get("state")=="purging")
                 else:
-                    rule = self.rule(original) if available else None
+                    rule = self.rule(original) if not row["unavailable"] else None
                     row["owner"]=rule[0] if rule else ""
                 result.append(row)
             return result
 
-    def finish(self,ids,action):
-        if action=="purge":  # Legacy bridge callers now get the same recycle-only operation.
+    def current_location(self,key,path,sibling,stored,handoff):
+        location=self.ledger_path(key,path,sibling,stored)
+        if handoff:
+            staged=Path(handoff)
+            if staged.parent!=self.staging_dir(path) or not re.fullmatch("[0-9a-f]{32}",staged.name):
+                raise ValueError("暂存位置记录无效")
+            if os.path.lexists(win32_path(staged)) or not os.path.lexists(win32_path(location)):
+                return staged
+        return location
+
+    def finish(self,ids,action,destination=None):
+        if action=="purge":
             action="recycle"
-        if action not in {"restore","recycle"}:
-            raise ValueError("未知操作")
+        if action not in {"restore","recycle","export"} or (action=="export" and not destination):
+            raise ValueError("未知操作或未选择导出目录")
         results=[]
         with self.lock, self._usage_lock, self.db() as db:
             self.check_vault()
             self.sources(refresh=True)
-            revision = self.protection_revision()
-            ctx=self.context()
             for key in dict.fromkeys(ids):
-                record=db.execute("SELECT original,sig,s.id IS NOT NULL,location FROM vault v LEFT JOIN sibling_vault s ON v.id=s.id WHERE v.id=?",(key,)).fetchone()
+                record=db.execute("""SELECT original,sig,s.id IS NOT NULL,location,size,handoff FROM vault v
+                                   LEFT JOIN sibling_vault s ON v.id=s.id WHERE v.id=?""",(key,)).fetchone()
                 if not record:
                     results.append({"ok":False,"id":key,"reason":"隔离项已失效"})
                     continue
                 path=Path(record[0])
+                location=None
+                manifest=None
                 try:
-                    location=self.ledger_path(key,path,record[2],record[3])
                     manifest=json.loads(record[1])
-                    if isinstance(manifest,dict):
-                        allocated=self.groups.finish(path,location,manifest,action)
-                        db.execute("DELETE FROM vault WHERE id=?",(key,))
-                        results.append({"ok":True,"id":key,"name":path.name,"bytes":allocated})
-                        continue
-                    source=self.sources().match(path)
-                    require_path(path,cache=bool(source and source["action"]=="cache"))
-                    with locked_directories(location.parent), exclusive(location) as handle:
-                        current,allocated=identity(handle)
-                        if current!=manifest:
-                            raise ValueError("隔离文件发生变化")
-                        if action=="restore":
-                            if not path.parent.is_dir() or any(p.lstat().st_file_attributes & BAD_ATTR for p in path.parents):
-                                raise ValueError("原目录不可用")
-                            rename_object(handle,path)  # Never replace an existing path.
-                        else:
-                            plain_stream(handle,False)
-                            current_revision = self.protection_revision()
-                            if current_revision != revision:
-                                ctx = self.context()
-                                revision = current_revision
-                            mapping,kept,history,running=ctx
-                            processes={exe.casefold() for exe in (source["executable"],*source.get("executables",())) if exe} if source else set()
-                            if processes:
-                                running=self.running_browsers()
-                            if (not source or source["action"]!="cache" or (processes and (running is None or not processes.isdisjoint(running))) or path in history or
-                                    any(p in mapping or p in kept for p in (path,*path.parents))):
-                                raise ValueError("原路径已受保护，请恢复或保留")
-                    if action=="recycle":
-                        with locked_directories(location.parent):
-                            recycle(location,verify=lambda: self.verify_recycle_file(location,manifest))
+                    location=self.current_location(key,path,record[2],record[3],record[5])
+                    group=isinstance(manifest,dict)
+                    target=Path(destination)/path.name if action=="export" else path
+                    if action=="export":
+                        self.guard_export(target,directory=group)
+                        if target.drive.casefold()!=location.drive.casefold():
+                            raise ValueError("请选择同卷安全目录以保留文件身份")
+                        db.execute("UPDATE vault SET export_target=? WHERE id=?",(str(target),key))
+                        db.commit()
+                    def receipt(new):
+                        db.execute("UPDATE vault SET receipt=? WHERE id=?",(str(new),key))
+                        db.commit()
+                    def park(handle):
+                        nonlocal location
+                        if record[5] and location==Path(record[5]):
+                            return location
+                        staged=self.prepare_staging(path)/secrets.token_hex(16)
+                        db.execute("UPDATE vault SET handoff=? WHERE id=?",(str(staged),key))
+                        db.commit()
+                        rename_object(handle,staged)
+                        location=staged
+                        return staged
+                    if group:
+                        allocated=self.groups.finish(path,location,manifest,action,target,receipt,park)
+                    else:
+                        allocated=self.finish_file(path,location,manifest,action,target,receipt,park)
                     db.execute("DELETE FROM vault WHERE id=?",(key,))
+                    db.commit()
                     results.append({"ok":True,"id":key,"name":path.name,"bytes":allocated})
-                except (ValueError,OSError) as error:
-                    remaining=db.execute("SELECT COALESCE(SUM(size),0) FROM vault WHERE id=?",(key,)).fetchone()[0]
-                    results.append({"ok":False,"id":key,"name":path.name,"reason":str(error),
-                                    "bytes":0,"heldBytes":remaining})
+                except (ValueError,OSError,sqlite3.Error,KeyError,TypeError) as error:
+                    stats=self.measure(location,manifest,record[4]) if location else {"unknownBytes":record[4],"unknownCount":1}
+                    results.append({"ok":False,"id":key,"name":path.name,"reason":str(error),"bytes":0,**stats})
         return results
 
-    @staticmethod
-    def verify_recycle_file(path, expected):
-        with metadata_handle(path) as handle:
-            plain_stream(handle,False)
-            if identity(handle)[0]!=expected:
-                raise ValueError("隔离文件发生变化")
+    def finish_file(self,path,location,expected,action,target,receipt,park):
+        source=self.sources().match(path)
+        def guard():
+            require_path(path,cache=bool(source and source["action"]=="cache"))
+            mapping,kept,history,running=self.context()
+            processes={exe.casefold() for exe in (source["executable"],*source.get("executables",())) if exe} if source else set()
+            if (not source or source["action"]!="cache" or (processes and (running is None or not processes.isdisjoint(running)))
+                    or path in history or any(p in mapping or p in kept for p in (path,*path.parents))):
+                raise ValueError("原路径已受保护，请恢复或保留")
+        parents=(location.parent,path.parent) if action=="recycle" else (location.parent,)
+        with locked_directories(*parents):
+            with exclusive(location) as handle:
+                current,allocated=identity(handle)
+                if current!=expected:
+                    raise ValueError("隔离文件发生变化")
+                plain_stream(handle,False)
+                if action!="recycle":
+                    with locked_directories(target.parent):
+                        if action=="export":
+                            self.guard_export(target,directory=False)
+                        else:
+                            require_path(target,cache=bool(source and source["action"]=="cache"))
+                        rename_object(handle,target)
+                    return allocated
+                guard()
+                location=park(handle)
+            def verify():
+                guard()
+                self.verified_bytes(location,expected)
+            recycle(location,verify=verify,verify_result=lambda new:self.verified_bytes(new,expected),record_receipt=receipt)
+        return allocated
 
     def copies(self,path,cancel=None):
         """A targeted, streaming exact-content check of indexed peers of this file."""

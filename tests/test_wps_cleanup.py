@@ -159,13 +159,13 @@ class OfficeCacheTest(unittest.TestCase):
         row=self.rows()[self.js]
         key=row["id"]
         self.assertTrue(self.engine.move([key])[0]["ok"])
-        entries=[next(self.engine.vault.rglob(name)) for name in (self.script.name,second.name)]
+        names=(self.script.name,second.name)
         with patch("cleanup_groups.recycle",side_effect=OSError("测试中断")) as shell:
             partial=self.engine.finish([key],"recycle")[0]
         shell.assert_called_once()
         self.assertFalse(partial["ok"])
         self.assertEqual(partial["id"],key)
-        self.assertEqual(sum(p.exists() for p in entries),2)
+        self.assertTrue(all((Path(self.engine.held()[0]["location"])/name).exists() for name in names))
         self.assertEqual(partial["bytes"],0)
         self.assertEqual(partial["heldBytes"],row["allocated"])
         self.assertEqual(self.engine.held()[0]["allocated"],partial["heldBytes"])
@@ -173,6 +173,48 @@ class OfficeCacheTest(unittest.TestCase):
         self.assertTrue(retry["ok"],retry)
         self.assertEqual(retry["bytes"],partial["heldBytes"])
         self.assertFalse(self.engine.held())
+
+    def test_group_receipt_member_swap_is_unknown_and_retains_clues(self):
+        row=self.rows()[self.js]
+        key=row["id"]
+        self.assertTrue(self.engine.move([key])[0]["ok"])
+        fake=self.base/"simulated-receipt"
+        def transfer(location,*,verify,verify_result,record_receipt):
+            verify()
+            location.rename(fake)
+            record_receipt(fake)
+            (fake/self.script.name).rename(fake/"outsider")
+            verify_result(fake)
+        with patch("cleanup_groups.recycle",side_effect=transfer):
+            result=self.engine.finish([key],"recycle")[0]
+        self.assertFalse(result["ok"])
+        self.assertEqual((result["unknownCount"],result["unknownBytes"]),(1,row["allocated"]))
+        self.assertNotIn("heldBytes",result)
+        ledger=self.engine.held()[0]
+        self.assertEqual((ledger["receipt"],ledger["unavailable"]),(str(fake),True))
+
+    def test_export_legacy_group_uses_recorded_members_after_rule_change(self):
+        row=self.rows()[self.js]
+        key=row["id"]
+        self.assertTrue(self.engine.move([key])[0]["ok"])
+        with self.engine.db() as db:
+            db.execute("UPDATE vault SET location=NULL WHERE id=?",(key,))
+        self.enterContext(patch.dict(os.environ,{"APPDATA":str(self.js.parent)}))
+        self.enterContext(patch.object(type(self.engine.sources()),"group_source",return_value=None))
+        self.assertFalse(self.engine.finish([key],"restore")[0]["ok"])
+        # The fixture's default TEMP is under AppData; use an ordinary same-volume destination.
+        with TemporaryDirectory(dir=Path.home()/"Documents") as directory:
+            dest=Path(directory)
+            vault=self.engine.vault/key
+            intruder=vault/"extra"
+            intruder.write_bytes(b"unknown")
+            self.assertFalse(self.engine.finish([key],"export",dest)[0]["ok"])
+            self.assertTrue(self.engine.held()[0]["unavailable"])
+            intruder.rename(dest/"extra")
+            exported=self.engine.finish([key],"export",dest)[0]
+            self.assertTrue(exported["ok"],exported)
+            self.assertEqual(exported["bytes"],row["allocated"])
+            self.assertTrue((dest/self.js.name/self.script.name).is_file())
 
 
 if __name__ == "__main__":

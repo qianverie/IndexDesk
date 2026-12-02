@@ -57,14 +57,14 @@ export async function audit({run,until,click,type,send}){
     else assert.ok(calls.every(r=>r[1].toLowerCase()==="file:"+path.toLowerCase()));
     await mouse(selector,"right");await until(()=>!!document.querySelector("#alternate-theme").shadowRoot.querySelector(".b31-menu"));
     const options=await menus();
-    assert.deepEqual(options.filter(label=>label!=="看画面"),["打开","定位","复制路径","回收站","快速预览与详情","重命名文件","固定到启动台","归入项目","查看占用与用途","系统原生菜单"]);
+    assert.deepEqual(options.filter(label=>label!=="看画面"),["打开","定位","复制路径","回收站","快速预览与详情","重命名文件","固定到启动台","归入项目","查看占用与用途","只读系统菜单"]);
     await key("Escape","Escape",27);
     assert.equal(await run(sel=>document.querySelector("#alternate-theme").shadowRoot.activeElement?.matches(sel),selector),true);
-    if(scope==="library"&&process.env.INDEXDESK_TEST_HWND){
+    if(scope!=="content"&&process.env.INDEXDESK_TEST_HWND){
       await mouse(selector,"right",1,8);
       execFileSync(process.env.INDEXDESK_TEST_PYTHON||join(process.env.LOCALAPPDATA,"Programs","IndexDesk Dev",".venv","Scripts","python.exe"),
         ["-I","-B",fileURLToPath(new URL("./shell-menu-dismiss.py",import.meta.url)),process.env.INDEXDESK_TEST_HWND],{windowsHide:true,timeout:10000});
-      console.log("PASS Shift+right click opens the Windows Shell menu for the fixture on the private desktop");
+      console.log("PASS Shift+right click opens the controlled native menu for "+scope+" on the private desktop");
     }
     await key("F10","F10",121,8);await until(()=>!!document.querySelector("#alternate-theme").shadowRoot.querySelector(".b31-menu"));
     assert.deepEqual(await menus(),options);
@@ -105,7 +105,7 @@ export async function audit({run,until,click,type,send}){
   await type("[data-search]",unknown);await key("Enter","Enter",13);
   await until(p=>window.calls.some(r=>r[0]==="locate" && r[1]===p),unknown);
   await mouse(rawCard,"right");
-  assert.deepEqual(await menus(),["定位","复制路径","回收站","快速预览与详情","重命名文件","固定到启动台","归入项目","查看占用与用途","系统原生菜单"]);
+  assert.deepEqual(await menus(),["定位","复制路径","回收站","快速预览与详情","重命名文件","固定到启动台","归入项目","查看占用与用途","只读系统菜单"]);
   await key("Escape","Escape",27);
   await type("[data-search]",path);
   await key("Enter","Enter",13);

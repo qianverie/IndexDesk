@@ -12,10 +12,11 @@ import time
 import unicodedata
 
 from library import FILE_TYPES, shell_folder
-from cleanup import identity, locked_directories, metadata_handle
+from cleanup import identity, metadata_handle
+from organizer_win32 import locked_directories
 from mutation_policy import name_allowed, path_allowed
 from organizer_fs import full_digest, physical, safe_directory, sample, stamp
-from projects import ENGINEERING, GENERIC, SHARED_FOLDERS
+from projects import ENGINEERING, check_project_root
 
 PROJECT_EXT = {"blend","psd","psb","aep","prproj","rpp","kra","kdenlive","sln","uproject","gltf","obj","fbx","ai","fig"}
 ASSET_KINDS = {"图片","视频","音频","文档"}
@@ -99,9 +100,7 @@ def is_installer(path,config):
 def check_dedicated_folder(project, anchor, projects, config):
     root = anchor.parent
     name = root.name.casefold()
-    inboxes = {Path(p) for p in (*config["inboxes"], *defaults()["inboxes"])}
     if (anchor.suffix.lower()[1:] not in ENGINEERING or not path_allowed(anchor)
-            or root == Path(root.anchor) or root in inboxes or name in GENERIC | SHARED_FOLDERS
             or name not in {anchor.stem.casefold(), project["title"].casefold()}):
         raise ValueError("无法确认工程文件所在目录为专属目录")
     with closing(projects.connect()) as db:
@@ -130,10 +129,12 @@ def asset_destination(project, config, projects):
     target = root / config["assetDirectory"]
     with ExitStack() as held:
         held.enter_context(locked_directories(root))
+        with closing(projects.connect()) as db:
+            check_project_root(db, project["id"], root, [*config["inboxes"], *defaults()["inboxes"]])
         anchor_record = None
         if inferred:
             check_dedicated_folder(project, anchor, projects, config)
-            handle = held.enter_context(metadata_handle(anchor, reserve_name=True))
+            handle = held.enter_context(metadata_handle(anchor, reserve_name=True, add_member=1))
             anchor_record = {"path":str(anchor), "signature":identity(handle)[0]}
         safe_directory(target)
         if (protected_directory(target, project=None if inferred else root)
@@ -141,7 +142,7 @@ def asset_destination(project, config, projects):
             raise ValueError("工程素材目录已受保护或不可用")
         target_id = None
         if physical(target).exists():
-            handle = held.enter_context(metadata_handle(target, directory=True, reserve_name=True))
+            handle = held.enter_context(metadata_handle(target, directory=True, reserve_name=True, add_member=0x20))
             target_id = identity(handle, directory=True)[0][0]
         with metadata_handle(root, directory=True) as handle:
             yield root, target, identity(handle, directory=True)[0][0], anchor_record, target_id
@@ -254,7 +255,7 @@ def suggestions(files, projects, config, duplicates):
                     if target and not p.is_relative_to(target[0]):
                         root,dest,root_id,anchor_record,target_id=target
                         add("asset","归位到 "+title,dest,p,reason,project=pid,projectRoot=str(root),projectRootId=root_id,
-                            **({"assetDirectoryId":target_id} if target_id else {}),
+                            assetDirectoryId=target_id, assetDirectoryMissing=target_id is None,
                             **({"projectAnchor":anchor_record} if anchor_record else {}))
                         continue
                 add("link","关联到 "+title,title,p,reason,project=pid)

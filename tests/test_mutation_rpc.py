@@ -4,12 +4,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import os
+import sys
+import json
 import subprocess
 import time
 import unittest
 
 from catalog import Catalog
-from cleanup import Cleanup, rename_object
+from cleanup import Cleanup, identity, metadata_handle, rename_object
+import windows_shell
+from organizer_fs import restore_bin
 from desktop import Desktop
 from library import Library
 
@@ -129,14 +133,14 @@ class MutationRPC(unittest.TestCase):
         self.assertFalse(result["ok"],result)
         call.assert_called_once()
         self.assertEqual(self.cleanup.held()[0]["id"],key)
-        self.assertEqual((self.cleanup.vault/key).read_bytes(),b"shader")
+        self.assertEqual(Path(self.cleanup.held()[0]["location"]).read_bytes(),b"shader")
         (original.parent/".git").mkdir()
         with self.cleanup.db() as db:
             db.execute("UPDATE vault SET location=NULL WHERE id=?",(key,))
         with patch("cleanup.recycle") as call:
             self.assertFalse(self.desktop.cleanup_apply([key],"purge")[0]["ok"])
             call.assert_not_called()
-        self.assertEqual((self.cleanup.vault/key).read_bytes(),b"shader")
+        self.assertEqual(Path(self.cleanup.held()[0]["location"]).read_bytes(),b"shader")
         self.assertEqual(self.cleanup.held()[0]["id"],key)
 
     def test_cleanup_unknown_result_keeps_ledger_and_name_collision_is_journaled(self):
@@ -155,11 +159,146 @@ class MutationRPC(unittest.TestCase):
         self.assertTrue(result["ok"],result)
         self.assertEqual([path.name for path in paths],[key,key+" (1)"])
         def unconfirmed(path,**kwargs):
+            self.assertNotIn(path,paths)
+            self.assertEqual(path.parent,self.cleanup.vault)
+            kwargs["verify"]()
             path.rename(path.with_name("shell-unknown"))
             raise OSError("未确认回收")
         with patch("cleanup.recycle",side_effect=unconfirmed):
             result=self.desktop.cleanup_apply([key],"recycle")[0]
         self.assertFalse(result["ok"],result)
         self.assertEqual(paths[0].read_bytes(),b"independent")
+        self.assertEqual(result.get("heldCount",0),0)
+        self.assertEqual(result.get("unknownCount"),1)
+        self.assertEqual(result.get("unknownBytes"),self.cleanup.held()[0]["allocated"])
         self.assertTrue(self.cleanup.held()[0]["unavailable"])
         self.assertEqual(paths[1].with_name("shell-unknown").read_bytes(),b"shader")
+
+
+    def test_native_receipt_matches_file_and_another_receipt_is_rejected(self):
+        paths=[self.root/"first.txt",self.root/"second.txt"]
+        targets=[]
+        for path in paths:
+            path.write_bytes(b"native receipt")
+        with metadata_handle(paths[0]) as handle:
+            first=identity(handle)[0]
+        try:
+            windows_shell.recycle(paths[0],record_receipt=targets.append)
+            with metadata_handle(targets[0]) as handle:
+                self.assertEqual(identity(handle)[0],first)
+            # Real transfer, injected wrong IShellItem display name.
+            with patch("windows_shell.receipt_path",return_value=targets[0]), self.assertRaises(ValueError):
+                windows_shell.recycle(paths[1],record_receipt=targets.append)
+            self.assertEqual(targets,[targets[0],targets[0]])
+        finally:
+            for path in paths:
+                if not path.exists():
+                    restore_bin(path)
+            self.assertTrue(all(path.read_bytes()==b"native receipt" for path in paths))
+
+    def test_search_stage_survives_process_exit_collision_and_replacement(self):
+        path=self.root/"crash.txt"
+        path.write_bytes(b"staged")
+        code="""import os,sys
+from pathlib import Path
+from catalog import Catalog
+from desktop import Desktop
+from library import Library
+import windows_shell
+p=Path(sys.argv[2])
+catalog=Catalog(Path(sys.argv[1]))
+desktop=Desktop(catalog,Library(catalog),None)
+windows_shell.recycle=lambda *a,**k:os._exit(79)
+desktop.bento_shell_action("recycle","disk",str(p),desktop._disk_access(str(p)),"",desktop._file_mutation_token(str(p)))
+"""
+        result=subprocess.run([sys.executable,"-B","-c",code,str(self.cleanup.data),str(path)],timeout=30)
+        self.assertEqual(result.returncode,79)
+        row=self.desktop._search_journal().rows()[0]
+        self.assertEqual((row["phase"],row["status"]),("submitted","staged"))
+        stage=Path(row["location"])
+        with self.cleanup.db() as db, metadata_handle(stage) as handle:
+            record=db.execute("SELECT original,stage,sig FROM search_recycle").fetchone()
+            self.assertEqual(record[:2],(str(path),str(stage)))
+            self.assertEqual(json.loads(record[2]),identity(handle)[0])
+        path.write_bytes(b"collision")
+        with self.assertRaises(OSError):
+            self.desktop.bento_restore_search(row["id"])
+        self.assertEqual(path.read_bytes(),b"collision")
+        path.rename(path.with_name("conflicting.txt"))
+        witness=stage.with_name("witness")
+        stage.rename(witness)
+        stage.write_bytes(b"replacement")
+        with self.assertRaisesRegex(ValueError,"替换"):
+            self.desktop.bento_restore_search(row["id"])
+        self.assertEqual(self.desktop._search_journal().rows()[0]["status"],"unknown")
+        stage.rename(stage.with_name("other"));witness.rename(stage)
+        self.assertEqual(self.desktop.bento_restore_search(row["id"]),str(path))
+        self.assertEqual(path.read_bytes(),b"staged")
+        self.assertEqual(self.desktop._search_journal().rows(),[])
+
+    def test_native_search_receipt_can_restore_original_name_after_restart(self):
+        path=self.root/"recover me.txt"
+        path.write_bytes(b"recover")
+        self.assertTrue(self.bento("recycle",self.result(path)))
+        reopened=Desktop(self.cleanup.catalog,Library(self.cleanup.catalog),None)
+        row=reopened._search_journal().rows()[0]
+        self.assertEqual((row["phase"],row["status"]),("confirmed","bin"))
+        self.assertEqual(Path(row["receipt"]).read_bytes(),b"recover")
+        restore_bin(Path(row["location"]))  # The same operation as Restore in the system bin.
+        self.assertEqual(reopened.bento_restore_search(row["id"]),str(path))
+        self.assertEqual(path.read_bytes(),b"recover")
+
+    def test_file_export_legacy_rule_change_collision_and_protection(self):
+        path=self.shader()
+        key=next(r["id"] for r in self.cleanup.scan() if r.get("id"))
+        self.assertTrue(self.cleanup.move([key])[0]["ok"])
+        with self.cleanup.db() as db:
+            db.execute("UPDATE vault SET location=NULL WHERE id=?",(key,))
+        self.enterContext(patch.dict(os.environ,{"LOCALAPPDATA":str(self.local)}))
+        self.enterContext(patch.object(type(self.cleanup.sources()),"match",return_value=None))
+        self.assertFalse(self.cleanup.finish([key],"restore")[0]["ok"])
+        dest=self.root/"export"
+        dest.mkdir()
+        target=dest/path.name
+        def export(folder):
+            with patch.object(self.desktop,"organizer_choose_folder",return_value=str(folder)):
+                return self.desktop.cleanup_apply([key],"export")[0]
+        self.assertFalse(export(path.parent)["ok"])
+        target.write_bytes(b"collision")
+        self.assertFalse(export(dest)["ok"])
+        self.assertEqual(target.read_bytes(),b"collision")
+        target.rename(dest/"old")
+        self.assertTrue(export(dest)["ok"])
+        self.assertEqual(target.read_bytes(),b"shader")
+        self.assertFalse(self.cleanup.held())
+
+
+    def test_search_unknown_transfer_keeps_recovery_record_across_restart(self):
+        path=self.root/"uncertain.txt"
+        path.write_bytes(b"original")
+        unknown=self.root/"unlocated"
+        def lose_result(staged,*,verify,record_receipt,verify_result):
+            verify()
+            staged.rename(unknown)
+            raise OSError("模拟 Shell 中断")
+        with patch("windows_shell.recycle",side_effect=lose_result), self.assertRaisesRegex(ValueError,"待查"):
+            self.bento("recycle",self.result(path))
+        reopened=Desktop(self.cleanup.catalog,Library(self.cleanup.catalog),None)
+        row=reopened._search_journal().rows()[0]
+        self.assertEqual((row["phase"],row["status"],row["unknownCount"]),("unconfirmed","unknown",1))
+        self.assertFalse(path.exists())
+        unknown.rename(Path(row["location"]))
+        self.assertEqual(reopened.bento_restore_search(row["id"]),str(path))
+        self.assertEqual(path.read_bytes(),b"original")
+
+    def test_replacement_at_native_handoff_does_not_report_success(self):
+        path=self.root/"switch.txt"
+        saved=self.root/"safe-original"
+        path.write_bytes(b"expected")
+        def switch():
+            path.rename(saved)
+            path.write_bytes(b"replacement")
+        with self.assertRaises(ValueError):
+            windows_shell.recycle(path,verify=switch)
+        self.assertEqual(path.read_bytes(),b"replacement")
+        self.assertEqual(saved.read_bytes(),b"expected")

@@ -200,6 +200,89 @@ class OrganizerP1(unittest.TestCase):
         self.assertTrue(image.exists())
         self.assertEqual(list(target.iterdir()), [])
 
+    def test_manual_shared_roots_and_conflicting_project_ids(self):
+        root, pid = self.project()
+        image = self.file("Studio-A.png")
+        projects = self.desktop._projects
+        for directory in (self.inbox, Path(root.anchor), root):
+            with self.subTest(directory=directory), self.assertRaises(ValueError):
+                projects.create_and_attach("Second", str(directory), str(image))
+        with patch("projects.shell_folder", side_effect=lambda key, fallback, **kw: root if key=="Desktop" else fallback):
+            with self.assertRaises(ValueError):
+                projects.create_and_attach("Studio", str(root), str(image))
+            self.assertNotIn("asset", {g["action"] for g in self.desktop.organizer_scan()["proposals"]})
+        group = self.proposal("asset")
+        with closing(projects.connect()) as db, db:
+            db.execute("INSERT INTO project SELECT 'legacy-other','Other',kind,anchor,modified FROM project WHERE id=?", (pid,))
+        self.assertEqual(self.apply(group)["done"], 0)
+        self.assertNotIn("asset", {g["action"] for g in self.desktop.organizer_scan()["proposals"]})
+        self.assertTrue(image.exists())
+        self.assertFalse((root / "_assets").exists())
+
+    def test_external_creation_after_missing_preview(self):
+        root, _ = self.project()
+        image = self.file("Studio-A.png")
+        group = self.proposal("asset")
+        target = root / "_assets"
+        target.mkdir()
+        self.assertEqual(self.apply(group)["done"], 0)
+        self.assertTrue(image.exists())
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_created_asset_directory_is_bound_for_later_batch_items(self):
+        root, _ = self.project()
+        first, second = [self.file(name) for name in ("Studio-A.png","Studio-B.png")]
+        group = self.proposal("asset")
+        target = root / "_assets"
+        organizer = self.desktop._organizer
+        execute = organizer.execute
+        def replace_between_items(op, config):
+            if Path(op["path"]) == second:
+                target.rename(root / "relocated")
+                target.mkdir()
+            execute(op, config)
+        with patch.object(organizer, "execute", side_effect=replace_between_items):
+            batch = self.apply(group)
+        self.assertEqual(batch["done"], 1, batch)
+        self.assertTrue(second.exists())
+        self.assertTrue((root / "relocated" / first.name).exists())
+        self.assertEqual(list(target.iterdir()), [])
+        with closing(organizer.connect()) as db:
+            ops = [json.loads(r[0]) for r in db.execute("SELECT record FROM operation WHERE batch=?", (batch["id"],))]
+            self.assertTrue(all(op["assetDirectoryMissing"] for op in ops))
+            self.assertEqual(db.execute("SELECT identity FROM asset_directory WHERE batch=?", (batch["id"],)).fetchone()[0],
+                             ops[0]["assetDirectoryId"])
+
+    def test_directory_disposition_preserves_replacement_and_occupied(self):
+        from cleanup import metadata_handle
+        from organizer_win32 import remove_empty_directory
+        root, _ = self.project()
+        image = self.file("Studio-A.png")
+        target = root / "_assets"
+        for mode in ("replace", "content", "open"):
+            with self.subTest(mode=mode):
+                batch = self.apply(self.proposal("asset"))
+                self.assertEqual(batch["done"], 1, batch)
+                def intervene(path, expected):
+                    if mode == "replace":
+                        path.rename(root / "former")
+                        path.mkdir()
+                    elif mode == "content":
+                        (path / "mine.txt").write_bytes(b"user")
+                    else:
+                        with metadata_handle(path,directory=True,reserve_name=True,add_member=1):
+                            return remove_empty_directory(path, expected)
+                    return remove_empty_directory(path, expected)
+                with patch("organizer.remove_empty_directory", side_effect=intervene):
+                    result = self.reopen().organizer_undo(batch["id"])
+                self.assertFalse(result["undoable"], result)
+                self.assertTrue(image.exists())
+                self.assertTrue(target.is_dir())
+                if mode == "content":
+                    self.assertEqual((target / "mine.txt").read_bytes(), b"user")
+                    (target / "mine.txt").unlink()
+                target.rmdir()
+
     def test_undo_rechecks_asset_directory_created_by_batch(self):
         root, _ = self.project()
         image = self.file("Studio-A.png")

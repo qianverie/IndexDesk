@@ -1,11 +1,11 @@
 """Optional Windows notification-area presence using the existing WinForms loop."""
+import logging
 import sqlite3
 from threading import Thread
-from time import monotonic
 
 
 class InboxTray:
-    def __init__(self, form, icon_path, count_files):
+    def __init__(self, form, icon_path, count_files, preferences):
         from System.Drawing import Icon
         from System.Windows.Forms import ContextMenuStrip, NotifyIcon, Timer
 
@@ -14,7 +14,7 @@ class InboxTray:
         self.enabled = True
         self.exiting = False
         self.checking = False
-        self.last_notice = -86400
+        self.preferences = preferences
         self.above_threshold = False
         self.image = Icon(str(icon_path))
         self.icon = NotifyIcon()
@@ -86,10 +86,13 @@ class InboxTray:
         if not self.enabled or count is None:
             return
         above = count > 30
-        now = monotonic()
-        if above and not self.above_threshold and now-self.last_notice>=86400:
-            self.icon.ShowBalloonTip(5000,"IndexDesk",f"桌面有 {count} 个可归档文件，点击查看。",ToolTipIcon.Info)
-            self.last_notice = now
+        if above and not self.above_threshold:
+            try:
+                self.preferences.show_tray_notice(lambda: self.icon.ShowBalloonTip(
+                    5000,"IndexDesk",f"桌面有 {count} 个可归档文件，点击查看。",ToolTipIcon.Info))
+            except Exception:
+                logging.getLogger(__name__).warning("托盘提示失败，将在下次检查时重试",exc_info=True)
+                return
         self.above_threshold = above
 
     def dispose(self, *_):

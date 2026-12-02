@@ -1,8 +1,10 @@
 import json
+import math
 import ntpath
 import os
 import tempfile
 import threading
+from time import monotonic, time
 
 
 THEMES = {
@@ -19,6 +21,50 @@ class Preferences:
     def __init__(self, data):
         self.path = data / "preferences.json"
         self.lock = threading.Lock()
+        self._notice_due = None
+
+    def show_tray_notice(self, show):
+        """Reserve, display and record one notice for this profile."""
+        success = self.path.with_name("tray-last-notice")
+        pending = self.path.with_name("tray-pending-notice")
+        with self.lock:
+            now = monotonic()
+            if self._notice_due is None:
+                delay = 0
+                for stamp in (success, pending):
+                    try:
+                        last = float(stamp.read_text(encoding="ascii"))
+                    except FileNotFoundError:
+                        continue
+                    if not math.isfinite(last):
+                        raise ValueError("无效的托盘提示时间")
+                    # A backwards clock jump waits at most one day in this session.
+                    delay = max(delay, min(86400, 86400 - (time() - last)))
+                self._notice_due = now + delay
+            if now < self._notice_due:
+                return
+
+            # Reserve durably before calling WinForms. If the process dies between
+            # the balloon and the rename, restart honours the ambiguous attempt.
+            stage = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=self.path.parent,
+                                                 delete=False) as stream:
+                    stage = stream.name
+                    stream.write(str(time()))
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(stage, pending)
+            finally:
+                if stage and os.path.exists(stage):
+                    os.unlink(stage)
+            try:
+                show()
+            except Exception:
+                pending.unlink()
+                raise
+            self._notice_due = monotonic() + 86400
+            os.replace(pending, success)
 
     def _read(self):
         try:

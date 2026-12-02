@@ -12,6 +12,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
+from stat import S_ISREG
 from threading import Lock
 from time import monotonic
 
@@ -552,6 +553,8 @@ class LibraryFilter:
 
 
 COLUMNS = "key,name,kind,category,extension,path,target,preview,area,size,modified"
+CREATE_SEARCH = """CREATE VIRTUAL TABLE search_trigrams USING
+    fts5(searchable,content='entries',content_rowid='rowid',tokenize='trigram')"""
 
 
 class Library:
@@ -559,6 +562,7 @@ class Library:
         self.catalog = catalog
         self.home = catalog.data
         self.location = catalog.data / "library.sqlite3"
+        self.file_queue = catalog.data / "file-index-queue.sqlite3"
         self._shortcut_lock = Lock()
         self._inventory_due = 0
         self._registration_due = monotonic() + 180
@@ -566,6 +570,9 @@ class Library:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("CREATE TABLE IF NOT EXISTS library_meta (key TEXT PRIMARY KEY, value TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS category_overrides (key TEXT PRIMARY KEY, category TEXT NOT NULL)")
+        with closing(sqlite3.connect(self.file_queue)) as queue, queue:
+            queue.execute("""CREATE TABLE IF NOT EXISTS pending (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, paths TEXT NOT NULL, bento INTEGER NOT NULL)""")
 
     def connect(self):
         return sqlite3.connect(self.location, timeout=20)
@@ -602,6 +609,7 @@ class Library:
                 return
             db.execute("DROP TABLE IF EXISTS search_trigrams")
             db.execute("DROP TABLE IF EXISTS entries")
+            db.execute("DELETE FROM library_meta WHERE key='fts_cursor'")
             db.execute(f"CREATE TABLE entries ({fields})")
             overrides = dict(db.execute("SELECT key,category FROM category_overrides"))
             stored, batch = 0, []
@@ -645,12 +653,13 @@ class Library:
             db.execute("CREATE INDEX entries_by_name ON entries(name COLLATE NOCASE,key)")
             progress("正在建立快速搜索索引…")
             try:
-                db.execute("CREATE VIRTUAL TABLE search_trigrams USING fts5(searchable,content='entries',content_rowid='rowid',tokenize='trigram')")
+                db.execute(CREATE_SEARCH)
             except sqlite3.OperationalError as error:
                 if "no such module" not in str(error) and "no such tokenizer" not in str(error):
                     raise
             else:
-                self.enable_file_search_updates(db)
+                self._search_triggers(db)
+                db.execute("INSERT INTO search_trigrams(search_trigrams) VALUES ('rebuild')")
             db.execute("ANALYZE entries")
             db.executemany("INSERT OR REPLACE INTO library_meta VALUES (?,?)", (
                 ("schema", SCHEMA_VERSION), ("catalog_time", "" if apps_only else source_meta["time"]),
@@ -667,23 +676,136 @@ class Library:
         db.executemany("INSERT OR IGNORE INTO entries VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", entries)
 
     @staticmethod
-    def enable_file_search_updates(db):
-        # Call inside the entries writer transaction. Earlier builds can have both
-        # missing postings and stale rowids, so seed the external-content index once.
-        names = {r[0] for r in db.execute("""SELECT name FROM sqlite_master
-            WHERE name IN ('search_trigrams','file_search_insert','file_search_delete')""")}
-        if "search_trigrams" not in names or {"file_search_insert","file_search_delete"} <= names:
-            return
-        # _sync_shortcuts maintains shortcut: and app: keys separately.
-        db.execute("""CREATE TRIGGER IF NOT EXISTS file_search_insert AFTER INSERT ON entries
-            WHEN new.key GLOB 'file:*' BEGIN
+    def _search_ready(db):
+        return db.execute("""SELECT count(*) FROM sqlite_master WHERE name IN
+            ('search_trigrams','file_search_insert','file_search_delete')""").fetchone()[0] == 3
+
+    @staticmethod
+    def _search_triggers(db, *, migrating=False):
+        # While backfilling, all keys below the committed cursor have postings.
+        # Above it, the next batch observes the latest contents of entries.
+        prefix = "partial_search" if migrating else "file_search"
+        condition = ("{}.rowid <= (SELECT CAST(value AS INTEGER) FROM library_meta WHERE key='fts_cursor')"
+                     if migrating else "{}.key GLOB 'file:*'")
+        db.execute(f"""CREATE TRIGGER {prefix}_insert AFTER INSERT ON entries
+            WHEN {condition.format('new')} BEGIN
                 INSERT INTO search_trigrams(rowid,searchable) VALUES (new.rowid,new.searchable);
             END""")
-        db.execute("""CREATE TRIGGER IF NOT EXISTS file_search_delete AFTER DELETE ON entries
-            WHEN old.key GLOB 'file:*' BEGIN
+        db.execute(f"""CREATE TRIGGER {prefix}_delete AFTER DELETE ON entries
+            WHEN {condition.format('old')} BEGIN
                 INSERT INTO search_trigrams(search_trigrams,rowid,searchable) VALUES ('delete',old.rowid,old.searchable);
             END""")
-        db.execute("INSERT INTO search_trigrams(search_trigrams) VALUES ('rebuild')")
+
+    @staticmethod
+    def _discard_legacy_triggers(db):
+        db.execute("DROP TRIGGER IF EXISTS file_search_insert")
+        db.execute("DROP TRIGGER IF EXISTS file_search_delete")
+
+    def migrate_search_batch(self, limit=512):
+        with closing(self.connect()) as db, db:
+            def needs_migration():
+                return (not self._search_ready(db) and
+                        db.execute("SELECT 1 FROM sqlite_master WHERE name='search_trigrams'").fetchone())
+            if not needs_migration():
+                return False
+            db.execute("BEGIN IMMEDIATE")
+            if not needs_migration():
+                return False
+            cursor = db.execute("SELECT value FROM library_meta WHERE key='fts_cursor'").fetchone()
+            if cursor is None:
+                self._discard_legacy_triggers(db)
+                db.execute("DROP TABLE search_trigrams")
+                db.execute(CREATE_SEARCH)
+                db.execute("INSERT INTO library_meta VALUES ('fts_cursor','0')")
+                self._search_triggers(db, migrating=True)
+            after = int(cursor[0]) if cursor else 0
+            rows = db.execute("SELECT rowid,searchable FROM entries WHERE rowid>? ORDER BY rowid LIMIT ?",
+                              (after,limit)).fetchall()
+            db.executemany("INSERT INTO search_trigrams(rowid,searchable) VALUES (?,?)",rows)
+            if len(rows) == limit:
+                db.execute("UPDATE library_meta SET value=? WHERE key='fts_cursor'", (rows[-1][0],))
+                return True
+            db.execute("DROP TRIGGER partial_search_insert")
+            db.execute("DROP TRIGGER partial_search_delete")
+            db.execute("DELETE FROM library_meta WHERE key='fts_cursor'")
+            self._search_triggers(db)
+            return False
+
+    def sync_file_paths(self, paths, *, bento=False):
+        paths = list(map(str, paths))
+        if not paths:
+            return
+        # An independent commit survives even when the library writer is busy.
+        with closing(sqlite3.connect(self.file_queue)) as queue, queue:
+            ticket = queue.execute("INSERT INTO pending(paths,bento) VALUES (?,?)",
+                                   (json.dumps(paths), bento)).lastrowid
+        try:
+            self._apply_next_file_job(ticket)
+        except (sqlite3.Error, OSError):
+            # The maintenance worker retries the committed ticket.
+            return
+
+    def _apply_next_file_job(self, ticket_requested=None):
+        with closing(sqlite3.connect(self.file_queue)) as queue, queue:
+            job = queue.execute("SELECT id,paths,bento FROM pending ORDER BY id LIMIT 1").fetchone()
+            if not job or (ticket_requested is not None and job[0] != ticket_requested):
+                return False
+            ticket, paths, bento = job
+            with closing(self.connect()) as db, db:
+                db.execute("PRAGMA busy_timeout=50")
+                db.execute("BEGIN IMMEDIATE")
+                last = db.execute("SELECT value FROM library_meta WHERE key='last_file_job'").fetchone()
+                if not last or ticket > int(last[0]):
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='entries'").fetchone():
+                        if not self._search_ready(db):
+                            self._discard_legacy_triggers(db)
+                        self._apply_file_paths(db, list(map(Path,json.loads(paths))), bento)
+                    db.execute("INSERT OR REPLACE INTO library_meta VALUES ('last_file_job',?)",(ticket,))
+            # A crash here replays only the acknowledgement, never the change.
+            queue.execute("DELETE FROM pending WHERE id=?", (ticket,))
+            return True
+
+    def _apply_file_paths(self, db, paths, bento):
+        if bento:
+            old, *renamed = paths
+            key = "file:" + str(old).lower()
+            row = db.execute(f"SELECT {COLUMNS} FROM entries WHERE key=?", (key,)).fetchone()
+            if row:
+                db.execute("DELETE FROM entries WHERE key=?", (key,))
+                if renamed:
+                    new = renamed[0]
+                    ext = format_extension(str(new))
+                    if ext in FILE_TYPES:
+                        entry = replace(Entry(*row),key="file:"+str(new).lower(),name=new.name,extension=ext,
+                                        path=str(new),preview=str(new),category=FILE_TYPES[ext])
+                        self.insert(db,[entry.values()])
+            return
+        from organizer_fs import physical
+        for path in paths:
+            ext = format_extension(str(path))
+            if ext not in FILE_TYPES:
+                continue
+            key = "file:" + str(path).lower()
+            try:
+                info = physical(path).stat()
+            except FileNotFoundError:
+                db.execute("DELETE FROM entries WHERE key=?", (key,))
+                continue
+            if S_ISREG(info.st_mode):
+                entry = Entry(key,path.name,"文件",FILE_TYPES[ext],ext,str(path),"",str(path),"整理收件箱",
+                              info.st_size,datetime.fromtimestamp(info.st_mtime,timezone.utc).isoformat())
+                db.execute("DELETE FROM entries WHERE key=?", (key,))
+                self.insert(db,[entry.values()])
+
+    def maintain_search(self, stop):
+        while not stop.is_set():
+            try:
+                pending = self._apply_next_file_job()
+                migrating = self.migrate_search_batch()
+            except (OSError,sqlite3.Error):
+                stop.wait(5)
+            else:
+                stop.wait(0.01 if pending or migrating else 5)
 
     def resolve_apps(self, shortcuts, potential_apps, types, overrides, standard_links, *, watched=None, require_registration=False):
         shortcuts = {key:value for key,value in shortcuts.items() if os.path.isfile(value[0])}
@@ -898,7 +1020,9 @@ class Library:
             new = {row[0]:row for row in apps}
             changed = {key for key in previous.keys() | new.keys()
                        if key not in new or key not in previous or previous[key][1:]!=new[key]}
-            indexed = db.execute("SELECT 1 FROM sqlite_master WHERE name='search_trigrams'").fetchone()
+            indexed = self._search_ready(db)
+            if not indexed:
+                self._discard_legacy_triggers(db)
             for key in changed:
                 old = previous.get(key)
                 if old:
@@ -941,9 +1065,7 @@ class Library:
                     (*values, *order_values, limit),
                 ).fetchall()
                 return rows[0][-1] if rows else 0, 0, tuple(Entry(*row[:-1]) for row in rows)
-            if filters.relevance and indexed and db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='search_trigrams'"
-            ).fetchone():
+            if filters.relevance and indexed and self._search_ready(db):
                 # Quoting keeps file names and quotes literal in the FTS expression.
                 phrase = " AND ".join('"' + term.replace('"','""') + '"' for term in indexed)
                 candidates = "SELECT rowid FROM search_trigrams WHERE search_trigrams MATCH ?"

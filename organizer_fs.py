@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import time
 
-from cleanup import BAD_ATTR, SKIP_ATTR, identity, locked_directories, metadata_handle, rename_object, win32_path
+from cleanup import BAD_ATTR, SKIP_ATTR, identity, metadata_handle, rename_object, win32_path
+from organizer_win32 import (READ_CONTROL, install_dacl, locked_directories, private_output, require_dacl_volume,
+                             security, verify_copy_dacl)
 
 kernel = ct.WinDLL("kernel32", use_last_error=True)
 INVALID = wt.HANDLE(-1).value
@@ -97,12 +99,14 @@ def sample(path):
         return hashlib.sha256(start + stream.read(65536)).digest()
 
 
-def locked_rename(path, target, expected):
+def locked_rename(path, target, expected, *, copy_dacl=None):
     with locked_directories(path.parent,target.parent):
         if stamp(path,checked_dir=True) != expected:
             raise ValueError("文件已被替换或编辑")
-        with metadata_handle(path, exclusive=True) as handle:
+        with metadata_handle(path, exclusive=True, add_member=READ_CONTROL if copy_dacl else 0) as handle:
             verify_stamp(handle,expected)
+            if copy_dacl:
+                verify_copy_dacl(handle, copy_dacl)
             rename_object(handle, target)
 
 
@@ -114,15 +118,24 @@ def verify_stamp(handle, expected):
         raise ValueError("打开文件期间内容或身份发生变化")
 
 
-def copy_verified(src, temporary, expected, digest, record_identity):
-    with locked_directories(src.parent,temporary.parent), metadata_handle(src,reserve_name=True):
+def copy_verified(src, temporary, expected, digest, record_identity, expected_dacl):
+    with (locked_directories(src.parent,temporary.parent),
+          metadata_handle(src,reserve_name=True,add_member=READ_CONTROL | 1) as source,
+          metadata_handle(temporary.parent,directory=True) as directory,
+          security(source) as (acl, source_dacl, _)):
+        require_dacl_volume(source)
+        require_dacl_volume(directory)
+        if expected_dacl != source_dacl:
+            raise ValueError("来源 DACL 已变化或缺少原始权限记录")
         if stamp(src)!=expected:
             raise ValueError("原文件已变化")
         names=streams(src)
         original=physical(src).stat()
-        with open(long_name(temporary), "xb") as copied:
+        with private_output(temporary) as (handle, copied):
             created=stamp(temporary)[:2]
             record_identity(created)
+            install_dacl(handle, acl)
+            verify_copy_dacl(handle, source_dacl)
             with open(long_name(src), "rb") as stream:
                 shutil.copyfileobj(stream,copied)
             copied.flush()
@@ -134,7 +147,8 @@ def copy_verified(src, temporary, expected, digest, record_identity):
                     shutil.copyfileobj(stream,output)
                     output.flush()
                     os.fsync(output.fileno())
-        with metadata_handle(temporary,reserve_name=True):
+        with metadata_handle(temporary,reserve_name=True,add_member=READ_CONTROL | 1) as handle:
+            verify_copy_dacl(handle, source_dacl)
             if stamp(temporary)[:2]!=created:
                 raise ValueError("临时文件已被替换")
             os.utime(physical(temporary), ns=(original.st_atime_ns, original.st_mtime_ns))

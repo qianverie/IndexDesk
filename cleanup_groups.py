@@ -80,7 +80,7 @@ def validate_manifest(actual,expected,partial=False):
             raise ValueError("缓存组有新增、缺失或已更改的成员")
 
 
-def snapshot(location, original, member, root_handle, expected=None, layout=None, partial=False):
+def snapshot(location, original, member, root_handle, expected=None, layout=None, partial=False, policy=True, cache=True):
     """Enumerate actual entries and compare absolute handle paths. Never follow links."""
     dirs={}
     files={}
@@ -100,7 +100,8 @@ def snapshot(location, original, member, root_handle, expected=None, layout=None
                 if s.st_file_attributes & SKIP_ATTR:
                     raise ValueError("含有链接、脱机或受保护属性的成员")
                 directory=entry.is_dir(follow_symlinks=False)
-                require_path(original/rel,cache=True,file=not directory)
+                if policy:
+                    require_path(original/rel,cache=cache,file=not directory)
                 if expected is not None:
                     if rel not in expected["dirs" if directory else "files"]:
                         raise ValueError("隔离区中出现了未记录的成员")
@@ -196,32 +197,46 @@ class CacheGroups:
                 raise
         return allocated
 
-    def finish(self,root,location,expected,action):
+    def finish(self,root,location,expected,action,target,receipt,park):
         if expected.get("version")!=1 or expected.get("state") not in {"ready","purging"}:
             raise ValueError("隔离记录无法核实")
         source=self.engine.sources().group_source(root)
-        require_path(root,cache=bool(source),file=False)
-        check_path(root)
         partial=expected["state"]=="purging"
         if partial and action=="restore":
             raise ValueError("旧清理记录缺少成员，无法恢复完整缓存组")
-        layout=self.engine.sources().groups.cache_layout(root) if action=="recycle" else None
-        if action=="recycle":
-            guard(root,source,self.engine.context())
-        member=self.engine.sources().group_member if action=="recycle" else None
-        def verify(handle):
-            actual=snapshot(location,root,member,handle,expected,layout=layout,partial=partial)
+        rules=self.engine.sources()
+        layout=rules.groups.cache_layout(root) if action=="recycle" else None
+        member=rules.group_member if action=="recycle" else None
+        def inspect(path,handle):
+            actual=snapshot(path,target,member,handle,expected,layout=layout,partial=partial,cache=action!="export")
             validate_manifest(actual,expected,partial)
-            return bytes_used(actual)
-        def verify_before_recycle():
-            guard(root,source,self.engine.context())
-            with metadata_handle(location,directory=True) as handle:
-                verify(handle)
-        with locked_directories(location.parent):
+            return actual
+        parents=(location.parent,root.parent) if action=="recycle" else (location.parent,)
+        with locked_directories(*parents):
             with metadata_handle(location,exclusive=True,directory=True) as handle:
-                allocated=verify(handle)
-                if action=="restore":
-                    rename_object(handle,root)
-                    return allocated
-            recycle(location,verify=verify_before_recycle)
-        return allocated
+                if action!="recycle":
+                    with locked_directories(target.parent):
+                        if action=="export":
+                            self.engine.guard_export(target,directory=True)
+                        else:
+                            require_path(target,cache=bool(source),file=False)
+                        actual=inspect(location,handle)
+                        rename_object(handle,target)
+                        try:
+                            validate_manifest(inspect(target,handle),actual)
+                        except (ValueError,OSError):
+                            rename_object(handle,location)
+                            raise
+                    return bytes_used(actual)
+                guard(root,source,self.engine.context())
+                before=inspect(location,handle)
+                location=park(handle)
+            def verify():
+                guard(root,source,self.engine.context())
+                with metadata_handle(location,directory=True) as handle:
+                    validate_manifest(inspect(location,handle),before)
+            def verify_result(new):
+                with metadata_handle(new,directory=True) as handle:
+                    validate_manifest(inspect(new,handle),before)
+            recycle(location,verify=verify,verify_result=verify_result,record_receipt=receipt)
+            return bytes_used(before)

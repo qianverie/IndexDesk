@@ -2272,7 +2272,7 @@ function mountBentoInteractions(root,c,h){
   async function recycle(r){
     const identity=await mutationAccess(r);
     if(!await ask("移入回收站",r.item.path,"移入回收站"))return;
-    await shell(r,"recycle","",identity);closeSurfaces();h.refresh();c.notify("已移入 Windows 回收站");
+    await shell(r,"recycle","",identity);closeSurfaces();h.refresh();c.notify("已移入 Windows 回收站。还原后可到空间清理的隔离区复位原名。");
   }
   async function hide(r){
     const keys=[...new Set([...(appPrefs().hidden_apps||[]),r.item.key])];
@@ -2283,7 +2283,7 @@ function mountBentoInteractions(root,c,h){
     const item=r.item,p=project(r),isApp=app(r);
     const entry=(id,label,icon,run)=>({id,label,icon,run});
     const inspect=entry("inspect","快速预览与详情","files",()=>inspectItem(r,true));
-    const native=entry("native","系统原生菜单","settings",()=>shell(r,"native"));
+    const native=entry("native","只读系统菜单","settings",()=>shell(r,"readonlyMenu"));
     if(p){
       const id=target(r);
       const open=async()=>{if(r.card?.matches(".project-card,[data-resume]"))r.card.click();
@@ -2346,7 +2346,7 @@ function mountBentoInteractions(root,c,h){
     const r=lookup(e);if(!r)return;
     e.preventDefault();e.stopImmediatePropagation();
     r.card.focus?.({preventScroll:true});inspectItem(r);
-    if(e.shiftKey){clearMenu();safe(()=>shell(r,"native"))();}else menu(r,e.clientX,e.clientY);
+    if(e.shiftKey){clearMenu();safe(()=>shell(r,"readonlyMenu"))();}else menu(r,e.clientX,e.clientY);
   },{...opts,capture:true});
   document.addEventListener("pointerdown",e=>{if(popup&&!e.composedPath().includes(popup))clearMenu();},{...opts,capture:true});
   root.addEventListener("focusin",e=>{const r=lookup(e);if(r)inspectItem(r);},opts);

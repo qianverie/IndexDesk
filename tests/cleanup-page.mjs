@@ -128,7 +128,7 @@ export async function audit({run,until,click,send}){
   const resultAX=await accessibilityNode(send,".clean-heading h3");
   assert.equal(resultAX.name,"处理结果");
   assert.ok(resultAX.description.includes("移入隔离区 3 项") && resultAX.description.includes("未完成 0 项"));
-  assert.equal((await amounts())["所选项仍在隔离区（按记录）"],size);
+  assert.equal((await amounts())["已核验留在隔离区"],"3 项 · "+size);
   windowsControls([resultAX.name,resultAX.description,"返回清理中心"]);
   console.log("PASS WebView selection announcements and Windows confirmation, consequence, selected bytes and isolated cleanup outcome");
   assert.deepEqual(paths.map(existsSync),[false,false,false,true]);
@@ -172,7 +172,7 @@ export async function audit({run,until,click,send}){
     await until(()=>document.querySelector(".clean-heading h3")?.textContent==="处理结果");
     assert.deepEqual(await readFile(paths[0]),bytes[0]);
     const restored=await amounts();
-    assert.equal(restored["所选项仍在隔离区（按记录）"],"0 B");
+    assert.equal(restored["已核验留在隔离区"],"0 项 · 0 B");
     assert.equal(restored["已恢复到原位置"],await run(p=>window.themeHost.core.sizeText(window.fixtureAllocation[p]),paths[0]));
     await action("返回清理中心");await until(()=>document.querySelector(".clean-nav"));
     await press();await until(()=>!document.querySelector("dialog[open]"));
@@ -203,7 +203,7 @@ export async function audit({run,until,click,send}){
   assert.equal(totals["确认时所选"],"3 项 · "+size);
   assert.equal(totals["已移入回收站"],expected[0]);
   assert.equal(totals["未完成部分（按确认时估算）"],expected[1]);
-  assert.equal(totals["所选项仍在隔离区（按记录）"],"0 B");
+  assert.equal(totals["已核验留在隔离区"],"0 项 · 0 B");
   assert.ok(await run(p=>document.querySelector("[data-cleanup-panel]").textContent.includes(p),paths[1]));
   assert.deepEqual(paths.map(existsSync),[false,true,false,true]);
   assert.deepEqual(await readFile(paths[1]),Buffer.concat([bytes[1],Buffer.from("new cache contents")]));

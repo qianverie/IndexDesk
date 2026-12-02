@@ -190,6 +190,10 @@ def find_es(data, specified=None):
     raise ValueError("找不到 Everything 命令行工具 es.exe。请在索引设置中选择已下载的 es.exe。")
 
 
+class EverythingUnavailable(RuntimeError):
+    """The selected command line client or its Everything instance is offline."""
+
+
 class Everything:
     def __init__(self, data, instance, es_path=None):
         self.data = data
@@ -209,19 +213,38 @@ class Everything:
         )
 
     def start(self):
-        if self.command("-get-everything-version", timeout=10).returncode == 0:
-            return
-        if not self.managed:
-            raise RuntimeError("未连接到 Everything。请启动相应实例后重试。")
-        subprocess.Popen(
-            [str(self.data / "Everything.exe"), "-instance", self.instance, "-startup", "-first-instance"],
-            cwd=self.data, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
-        for _ in range(30):
-            time.sleep(0.5)
-            if self.command("-get-everything-version", timeout=10).returncode == 0:
+        try:
+            if self.connected():
                 return
-        raise RuntimeError("Everything 未能启动。请检查便携版设置。")
+            if not self.managed:
+                raise EverythingUnavailable("未连接到 Everything。请启动相应实例后重试。")
+            subprocess.Popen(
+                [str(self.data / "Everything.exe"), "-instance", self.instance, "-startup", "-first-instance"],
+                cwd=self.data, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            for _ in range(30):
+                time.sleep(0.5)
+                if self.connected():
+                    return
+        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+            raise EverythingUnavailable(str(error)) from error
+        raise EverythingUnavailable("Everything 未能启动。请检查便携版设置。")
+
+    def connected(self):
+        return self.command("-get-everything-version", timeout=10).returncode == 0
+
+    def probe(self):
+        try:
+            return self.connected()
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            return False
+
+    def has_tool(self):
+        try:
+            find_es(self.data, self.es_path)
+        except ValueError:
+            return False
+        return True
 
     def search(self, text, offset=0, limit=60, exact_path=False, *, parent=None):
         text = text.strip().replace("/", "\\")
@@ -327,15 +350,18 @@ class Everything:
     def export(self, destination, progress):
         self.start()
         progress("等待 Everything 索引并导出文件列表…")
-        result = self.command(
-            "-timeout", "600000", "-full-path", "-size", "-dm", "-no-digit-grouping",
-            "-size-format", "1", "-date-format", "2", "-utf8-bom",
-            "-export-csv", str(destination), "file:",
-            timeout=660,
-        )
+        try:
+            result = self.command(
+                "-timeout", "600000", "-full-path", "-size", "-dm", "-no-digit-grouping",
+                "-size-format", "1", "-date-format", "2", "-utf8-bom",
+                "-export-csv", str(destination), "file:",
+                timeout=660,
+            )
+        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+            raise EverythingUnavailable(str(error)) from error
         if result.returncode or not destination.is_file():
             details = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"Everything 导出失败（{result.returncode}）。{details}")
+            raise EverythingUnavailable(f"Everything 导出失败（{result.returncode}）。{details}")
 
 
 @dataclass(frozen=True)

@@ -5,7 +5,7 @@ export async function audit({run,until,click,send,overview,capture,reopen}){
   const organizer=()=>until(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-main:not([hidden]) .org-card")!==null);
   await size(1320,820);
   await organizer();
-  await until(async()=>{const job=await window.pywebview.api.job();return job.status==="error" && job.message.includes("es.exe") &&
+  await until(async()=>{const job=await window.pywebview.api.job();return job.status==="done" && job.appsReady &&
     !document.querySelector("#alternate-theme").shadowRoot.querySelector(".top [data-action=refresh]").disabled;});
   assert.equal(await run(async()=>(await window.pywebview.api.preferences()).theme),"timeline");
   assert.ok(await run(()=>document.querySelector("#alternate-theme").shadowRoot.querySelector(".org-status").textContent.includes("本机目录")));
@@ -66,7 +66,7 @@ export async function audit({run,until,click,send,overview,capture,reopen}){
         const name=window.fixtureNames[i]||("样本应用 "+i);
         return {key:"app:fixture"+i,name,path:"C:\\Fixture\\"+name+".exe",category:"实用工具",kind:"应用",extension:"exe"};
       });
-      s.data={...s.data,ready,appsReady:true,groups:[{kind:"应用",name:"实用工具",count}]};
+      s.data={...s.data,ready,everythingConnected:ready,appsReady:true,groups:[{kind:"应用",name:"实用工具",count}]};
       host.event("summary");
     },ready,count);
     await until(n=>document.querySelector("#alternate-theme").shadowRoot.querySelectorAll("[data-launch-entry]").length===n,count);

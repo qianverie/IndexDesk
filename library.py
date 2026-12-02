@@ -968,11 +968,11 @@ class Library:
                         programs[path.lower()] = app
         return shortcuts,programs
 
-    def sync_shortcuts(self, source=None):
+    def sync_shortcuts(self, source=None, *, force=False):
         with self._shortcut_lock:
-            return self._sync_shortcuts(source)
+            return self._sync_shortcuts(source, force)
 
-    def _sync_shortcuts(self, source):
+    def _sync_shortcuts(self, source, force):
         with closing(self.connect()) as db, db:
             meta = dict(db.execute("SELECT key,value FROM library_meta"))
             if meta.get("schema")!=SCHEMA_VERSION:
@@ -993,7 +993,7 @@ class Library:
             menu_changed = meta.get("menu_signature")!=signature
             # Windows can change an application registration without changing a physical shortcut.
             stamp = package_registration_stamp()
-            registrations_due = stamp != meta.get("app_package_stamp") or (source is not None and now >= self._registration_due)
+            registrations_due = force or stamp != meta.get("app_package_stamp") or (source is not None and now >= self._registration_due)
             if records is None and not (menu_changed or target_changed or registrations_due):
                 return False
             db.execute("BEGIN IMMEDIATE")

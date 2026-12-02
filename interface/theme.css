@@ -260,9 +260,11 @@ select option { color: var(--text); background: #262538; }
 .context-menu button { display: flex; align-items: center; gap: 7px; padding: 7px; border: none; border-radius: 5px; width: 100%; background: transparent; font-size: 12px; }
 .context-menu button:hover, .context-menu button:focus-visible { background: #423451; }
 .context-menu svg { width: 14px; height: 14px; color: #cab3f4; }
+body:has(>#notice:not([hidden])) { display:grid; grid-template-rows:minmax(0,1fr) auto; }
+body:has(>#notice:not([hidden])) > :is(.shell,#alternate-theme) { grid-area:1/1; min-height:0; }
 .notice {
-  position: fixed; right: var(--pad); bottom: 65px; z-index: 11; max-width: min(460px, 75vw);
-  padding: 11px 15px; border: 1px solid #544467; border-radius: 10px; background: #30263f;
+  grid-area:2/1; justify-self:end; margin:0 8px 5px; max-width:min(560px,95vw);
+  padding:6px 12px; border: 1px solid #544467; border-radius: 8px; background: #30263f;
   box-shadow: 0 4px 17px #08081090; color: #e9deff; overflow-wrap: anywhere; font-size: 12px;
 }
 .notice.error { color: var(--danger); border-color: #6d4455; }

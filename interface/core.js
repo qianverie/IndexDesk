@@ -231,7 +231,8 @@
     const actions = {
       open:() => act("open_item"), locate:() => act("locate"), copy:() => act("copy_path"),
       refresh:() => startRefresh(), export:exportResults,
-      settings:() => showSettings(opener), theme:() => openPicker(), preview:() => openPreview(state.selected),
+      settings:() => showSettings(opener), "connect-index":() => showSettings(opener),
+      theme:() => openPicker(), preview:() => openPreview(state.selected),
       prev:() => turn(-1), next:() => turn(1),
     };
     return actions[action]?.();

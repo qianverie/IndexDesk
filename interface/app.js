@@ -87,6 +87,7 @@ function currentFilter() {
 
 function notify(text, error = false) {
   const toast = id("notice");
+  if (!text || (!toast.hidden && toast.textContent === text && toast.classList.contains("error") === error)) return;
   toast.textContent = text;
   toast.classList.toggle("error", error);
   toast.hidden = false;
@@ -164,8 +165,8 @@ function chooseView(view) {
   loadPage();
 }
 
-async function loadSummary() {
-  state.data = await api().summary();
+async function loadSummary(checkConnection = false) {
+  state.data = await api().summary(checkConnection);
   if (state.source === null) state.source = state.data.source;
   const select = id("source");
   if (![...select.options].some(option => option.value === state.source)) select.add(new Option(state.source, state.source));
@@ -631,6 +632,7 @@ function showSettings(opener) {
   ++settingsSession;
   sourceError();
   displayIndexTool(state.data?.indexTool || "");
+  id("rebuild").textContent=state.data?.ready ? "重新筛选现有索引" : "读取本机索引";
   const selector = id("source");
   if (state.source && !Array.from(selector.options).some(option => option.value === state.source)) {
     selector.add(new Option(state.source, state.source));
@@ -655,17 +657,21 @@ function showSettings(opener) {
     pageHost.append(settingsDialog);
     pageHost.dataset.settingsPage="";
     settingsDialog.show();
-    settingsDialog.querySelector("[value=cancel]").focus();
+    (opener?.dataset.action==="connect-index" ? id("pick-index-tool") : settingsDialog.querySelector("[value=cancel]")).focus();
   }else settingsDialog.showModal();
   settingsDialog.querySelector(".settings-groups").scrollTop=0;
 }
 
-let requestingRefresh=false;
-async function startRefresh(rebuild = false, automatic = false) {
-  if(requestingRefresh || state.activeJob)return;
+let requestingRefresh=false, pendingConnectionRefresh=false;
+async function startRefresh(rebuild = false, automatic = false, explicitConnection = false) {
+  if(requestingRefresh || state.activeJob){
+    if(explicitConnection)pendingConnectionRefresh=true;
+    return;
+  }
   requestingRefresh=true;
   try {
-    const job = await api().refresh(state.source || "", rebuild, automatic);
+    const job = await api().refresh(state.source || "", rebuild, automatic, explicitConnection);
+    if (automatic) lastAutoAttempt = Date.now();
     state.activeJob = job.id;
     window.themeHost?.event("job");
     status(job.message, true);
@@ -702,7 +708,7 @@ setInterval(syncLauncherShortcuts, 30000);
 
 let lastAutoAttempt = 0;
 function refreshIfDue() {
-  if (!state.data?.ready || state.activeJob || window.themeHost?.core.prefs().auto_refresh === false) return;
+  if (!state.data || state.activeJob || window.themeHost?.core.prefs().auto_refresh === false) return;
   const now = Date.now();
   const hour = 3600000;
   const snapshot = Date.parse(state.data.catalogTime);
@@ -714,7 +720,7 @@ function refreshIfDue() {
 async function checkJob() {
   try {
     const job = await api().job();
-    if (job.appsReady && !state.data?.ready && (!state.data?.appsReady || job.status === "error")) {
+    if (job.status === "running" && job.appsReady && !state.data?.appsReady) {
       await loadSummary();
       await loadPage();
     }
@@ -727,8 +733,9 @@ async function checkJob() {
     window.themeHost?.event("job");
     id("refresh").disabled = false;
     id("rebuild").disabled = false;
-    status(job.message || "双击打开项目");
+    status(job.status === "error" ? "更新已结束" : job.message || "双击打开项目");
     if (job.status === "error") {
+      await loadSummary();
       id("export").disabled = !state.result?.count;
       if (!job.automatic || !state.data?.appsReady) notify(job.message, true);
     } else {
@@ -736,6 +743,10 @@ async function checkJob() {
       const host = window.themeHost;
       if (!job.automatic || host.streamFirst === host.streamLast) await loadPage();
       window.projectView?.refresh();
+    }
+    if(pendingConnectionRefresh){
+      pendingConnectionRefresh=false;
+      startRefresh(false,false,true);
     }
   } catch (error) {
     report(error);
@@ -748,6 +759,7 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   if(savingSettings)return;
   const values=settingsValues(),host=window.themeHost;
   const newSource=values.source!==state.source || values.tool!==(state.data?.indexTool || "");
+  const verify=settingsOpener?.dataset.action==="connect-index" || (newSource && !!values.tool);
   const changes={};
   for(const key of ["auto_refresh","win_key_launcher","tray_reminders","theme","bento_motion"]){
     if(values[key]!==initialSettings[key])changes[key]=values[key];
@@ -757,8 +769,8 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   form.inert=true;settingsDialog.setAttribute("aria-busy","true");sourceError();
   let sourceSaved=false;
   try{
-    if(newSource){
-      await api().configure_index_source(values.source,values.tool);
+    if(newSource || verify){
+      await api().configure_index_source(values.source,values.tool,verify);
       state.source=values.source;
       if(state.data)Object.assign(state.data,{source:values.source,indexTool:values.tool});
       sourceSaved=true;
@@ -771,7 +783,7 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   }finally{
     form.inert=false;savingSettings=false;settingsDialog.removeAttribute("aria-busy");
     if(settingsDialog.open)event.submitter.focus();
-    if(sourceSaved && !state.data?.ready)startRefresh();
+    if(sourceSaved)startRefresh(false,false,verify);
   }
 });
 id("settings-button").addEventListener("click",()=>showSettings(id("settings-button")));
@@ -852,7 +864,7 @@ document.addEventListener("keydown", event => {
 window.addEventListener("pywebviewready", async () => {
   try {
     await window.themeHost?.init();
-    await loadSummary();
+    await loadSummary(true);
     syncLauncherShortcuts();
     if (state.data.ready) api().scan_projects().then(()=>window.themeHost?.event("project-scan")).catch(report);
     id("search").placeholder = "在图片中搜索";

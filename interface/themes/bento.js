@@ -35,11 +35,9 @@ window.themeHost.register("bento",(root,c)=>{
     <main class="org-main" data-organizer hidden></main>
     <main class="grid" data-home>
       <section class="first-library" data-first-library hidden aria-labelledby="first-library-title">
-        <span class="scope-emblem" aria-hidden="true">${c.icon("drive")}</span>
-        <h2 id="first-library-title">建立本机文件库</h2>
-        <p>连接 Everything 后，即可搜索全盘文件、按项目浏览素材。</p>
-        <p class="first-library-status" data-progress role="status"></p>
-        <div><button class="btn y" data-action="refresh">读取本机索引</button><button class="btn" data-action="settings">设置</button></div>
+        <h2 id="first-library-title"><span class="scope-emblem" aria-hidden="true">${c.icon("folder")}</span>本机文件整理</h2>
+        <p data-index-availability></p>
+        <div><button class="btn y" data-open-organizer>打开文件整理台</button><button class="btn" data-action="connect-index">连接 Everything</button></div>
       </section>
       <section class="t search"><div class="hero-top"><div><h2 data-salute></h2><small data-greeting></small></div><div data-hero-scope></div></div><div data-hero-input></div><div>
       <div class="sug" data-index-tips>${[["week","本周的图片"],["png","PNG 图片"],["video","最近的视频"],["documents","本周修改的文档"]].map(([key,label])=>`<button data-suggest="${key}"><span>${label}</span></button>`).join("")}</div>
@@ -231,7 +229,10 @@ window.themeHost.register("bento",(root,c)=>{
     organizerEntry.hidden=showOrganizer;
     $("[data-home]").hidden=projectsOpen||!home||showOrganizer;
     const setup=s.data?.ready===false;
-    $("[data-first-library]").hidden=!setup;
+    $("[data-first-library]").hidden=!setup && s.data?.everythingConnected!==false;
+    $("[data-index-availability]").textContent=setup
+      ?"桌面和下载目录可直接整理。全盘搜索尚未连接 Everything。"
+      :"Everything 暂未连接。文件搜索使用历史快照，本机目录仍可整理。";
     const inHero=home&&!projectsOpen&&!showOrganizer;
     globalSearch.hidden=inHero;
     const inputHost=inHero?$("[data-hero-input]"):globalSearch;
@@ -586,7 +587,9 @@ window.themeHost.register("bento",(root,c)=>{
   let homeLayout=null;
   let expandedLauncher=false;
   const launcherEvents=new AbortController();
+  const compactLauncher=matchMedia("(min-width:900px) and (max-height:620px)");
   const drawLauncher=renderAfterPointerRelease($("[data-apps]"),renderLauncher,()=>home,launcherEvents.signal);
+  compactLauncher.addEventListener("change",drawLauncher,{signal:launcherEvents.signal});
   $("[data-expand-apps]").onclick=()=>{expandedLauncher=!expandedLauncher;drawLauncher();};
   function launchSubtitle(item,peers){
     if(peers.length<2)return "";
@@ -612,7 +615,7 @@ window.themeHost.register("bento",(root,c)=>{
     const focusKey=focused?.closest("[data-launch-entry]")?.dataset.launchEntry;
     const moreApps=$("[data-expand-apps]");
     const focusMore=root.getRootNode().activeElement===moreApps;
-    const limit=9;
+    const limit=compactLauncher.matches && !$("[data-first-library]").hidden ? 5 : 9;
     moreApps.hidden=entries.length<=limit;
     if(moreApps.hidden)expandedLauncher=false;
     moreApps.setAttribute("aria-expanded",String(expandedLauncher));
@@ -1846,6 +1849,7 @@ window.themeHost.register("bento",(root,c)=>{
   organizerEntry.type="button";organizerEntry.className="btn";organizerEntry.dataset.organizerEntry="";
   organizerEntry.textContent="文件整理台";
   organizerEntry.onclick=openOrganizer;
+  $("[data-open-organizer]").onclick=openOrganizer;
   $(".top .sp").after(organizerEntry);
   top();if(home)draw();else gallery();fetchData();updateProjectCount();
   return {event,openOrganizer,resultShortcut(action,event){

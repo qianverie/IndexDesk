@@ -145,6 +145,80 @@ class OrganizerP1(unittest.TestCase):
         self.assertEqual((archive/"文档"/"Aurora.txt").read_bytes(),b"Aurora.txt")
         self.assertFalse((self.base/"Shared").exists())
 
+    def test_restored_project_invalidates_preview_before_any_file_is_moved(self):
+        _, north_id = self.project()
+        projects = self.desktop._projects
+        south_root = self.base/"south project"
+        south_root.mkdir()
+        anchor = south_root/"south.blend"
+        anchor.touch()
+        south_id = projects.create_and_attach("STUDIO",str(south_root),str(anchor))
+        self.assertNotEqual(north_id,south_id)
+        self.desktop.organizer_config({**self.config,"customInbox":str(self.inbox)})
+
+        def candidate(name, pid):
+            path = self.file(name)
+            with closing(projects.connect()) as db, db:
+                db.execute("INSERT INTO member VALUES(?,?,?,'folder','fixture','',1)",
+                           (pid,os.path.normcase(str(path)),str(path)))
+            return path
+
+        projects.display_action(north_id,"archive")
+        south = candidate("south.png",south_id)
+        group, = self.desktop.organizer_workspace("custom")["proposals"]
+        self.assertEqual(group["items"][0]["project_id"],south_id)
+        first = self.desktop.organizer_execute({group["id"]:[group["items"][0]["id"]]})
+        self.assertEqual(first["done"],1,first)
+        shared = Path(self.config["archive"])/"项目"/"Studio"
+        self.assertEqual((shared/south.name).read_bytes(),b"south.png")
+
+        projects.display_action(south_id,"archive")
+        projects.display_action(north_id,"restore")
+        north = candidate("north.png",north_id)
+        note = self.file("notes.txt")
+        groups = self.desktop.organizer_workspace("custom")["proposals"]
+        project, = [g for g in groups if g["category"]=="项目"]
+        self.assertEqual((project["items"][0]["project_id"],Path(project["dest"])),(north_id,shared))
+        selection = {g["id"]:[r["id"] for r in g["items"]] for g in groups}
+        projects.display_action(south_id,"restore")
+        with self.assertRaisesRegex(ValueError,"重新扫描"):
+            self.desktop.organizer_execute(selection)
+        self.assertEqual(north.read_bytes(),b"north.png")
+        self.assertTrue(note.exists())
+        self.assertEqual(list(shared.iterdir()),[shared/south.name])
+        self.assertEqual([b["id"] for b in self.desktop.organizer_history()],[first["id"]])
+
+        fresh = self.desktop.organizer_workspace("custom")["proposals"]
+        self.assertEqual({g["route"] for g in fresh},{"图片","文档"})
+        result = self.desktop.organizer_execute({g["id"]:[r["id"] for r in g["items"]] for g in fresh})
+        self.assertEqual((result["done"],result["issues"]),(2,[]))
+        self.assertEqual((Path(self.config["archive"])/"图片"/north.name).read_bytes(),b"north.png")
+        self.assertEqual((shared/south.name).read_bytes(),b"south.png")
+
+    def test_replacing_project_id_at_same_title_and_destination_requires_rescan(self):
+        _, original = self.project()
+        projects = self.desktop._projects
+        other = self.base/"second root"
+        other.mkdir()
+        anchor = other/"scene.blend"
+        anchor.touch()
+        replacement = projects.create_and_attach("Studio",str(other),str(anchor))
+        self.assertNotEqual(original,replacement)
+        projects.display_action(replacement,"archive")
+        path = self.file("Studio-cover.png")
+        self.desktop.organizer_config({**self.config,"customInbox":str(self.inbox)})
+        old, = self.desktop.organizer_workspace("custom")["proposals"]
+        projects.display_action(original,"archive")
+        projects.display_action(replacement,"restore")
+        with self.assertRaisesRegex(ValueError,"重新扫描"):
+            self.desktop.organizer_execute({old["id"]:[old["items"][0]["id"]]})
+        self.assertTrue(path.exists())
+        self.assertEqual(self.desktop.organizer_history(),[])
+        fresh, = self.desktop.organizer_workspace("custom")["proposals"]
+        self.assertEqual(fresh["dest"],old["dest"])
+        self.assertEqual((old["items"][0]["project_id"],fresh["items"][0]["project_id"]),
+                         (original,replacement))
+
     def test_default_shell_folders_and_four_installer_suffixes(self):
         folders = {"Desktop": self.base / "desktop", "Personal": self.base / "docs",
                    "{374DE290-123F-4565-9164-39C4925E467B}": self.base / "downloads"}

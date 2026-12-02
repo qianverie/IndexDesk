@@ -46,18 +46,24 @@ def protected_directory(path, *, project=None):
     return not path_allowed(path,file=False,project=project)
 
 
+def configured_folders(config):
+    folders = {("inbox", p) for p in config["inboxes"]}
+    folders.add(("archive", config["archive"]))
+    if config["customInbox"]:
+        folders.add(("custom", config["customInbox"]))
+    folders.update(("destination:" + route, p) for route, p in config["destinations"].items())
+    return folders
+
+
 def validate(config):
+    """Validate stored values without inspecting the current contents of dormant folders."""
     if not isinstance(config,dict) or not isinstance(config.get("inboxes"),list) or not 1 <= len(config["inboxes"]) <= 32:
         raise ValueError("请指定 1 至 32 个收件箱目录")
     out = defaults()
     inboxes = list(dict.fromkeys(local_path(p) for p in config["inboxes"]))
     archive = local_path(config["archive"])
-    if any(protected_directory(p) for p in [*inboxes, archive]):
-        raise ValueError("不能选择系统、软件或工程目录")
     if any(archive == root or archive.is_relative_to(root) or root.is_relative_to(archive) for root in inboxes):
         raise ValueError("归档目录和收件箱不能互相包含")
-    for path in (*inboxes,archive):
-        safe_directory(path)
     days = config.get("days",7)
     installer_days = config.get("installerDays",out["installerDays"])
     if any(type(value) is not int or not 0 <= value <= 3650 for value in (days,installer_days)):
@@ -91,10 +97,7 @@ def validate(config):
     if not isinstance(destinations, dict):
         raise ValueError("单组目标格式错误")
     for value in [*destinations.values(), *([custom] if custom else [])]:
-        folder = local_path(value)
-        safe_directory(folder)
-        if protected_directory(folder):
-            raise ValueError("目录受保护")
+        local_path(value)
     out.update(layout=layout, projectKeywords=keywords, customInbox=custom, destinations=destinations)
     out.update(inboxes=list(map(str,inboxes)), archive=str(archive), days=days, exclude=[str(local_path(p)) for p in exclude],
                installerDays=installer_days, installerExtensions=sorted({s.lower().lstrip(".") for s in installers}),
@@ -426,6 +429,8 @@ def desk_groups(files, projects, config):
             "action":"archive", "items":[]})
         row = dict(path=str(path), name=path.name, size=sig[2], sig=sig, dest=str(dest),
                    action="archive", reason=str(route), desk=True)
+        if pid is not None:
+            row["project_id"] = pid
         if group["category"]=="安装包":
             row["canRecycle"] = sig[3]/1e9 <= installer_cutoff
         row["id"] = key(row)

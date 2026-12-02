@@ -13,7 +13,9 @@ import uuid
 from cleanup import file_exists_error, identity, metadata_handle
 from mutation_policy import name_allowed, require_path
 from organizer_fs import RecycleItemMissing, copy_verified, full_digest, locked_rename, physical, restore_bin, safe_directory, same_volume, stamp, verify_stamp
-from organizer_rules import PROJECT_EXT, desk_groups, asset_destination, defaults, is_installer, key, kind_of, local_path, locations, moment, project_roots, protected_directory, suggestions, validate
+from organizer_rules import (PROJECT_EXT, asset_destination, configured_folders, defaults, desk_groups,
+                             is_installer, key, kind_of, local_path, locations, moment, project_roots,
+                             protected_directory, suggestions, validate)
 from organizer_win32 import (READ_CONTROL, create_directory, locked_directories, remove_empty_directory, security,
                              verify_copy_dacl, volume_id)
 from windows_shell import recycle
@@ -27,6 +29,23 @@ def marker_exemption(op):
     if op["action"]=="asset" and not op.get("projectAnchor"):
         return Path(op["projectRoot"])
     return None
+
+
+def check_folder(path):
+    safe_directory(path)
+    if protected_directory(path):
+        raise ValueError(f"目录受保护：{path}")
+
+
+def available_groups(groups, notices):
+    for group in groups:
+        if group["action"] in ARCHIVE_ACTIONS:
+            try:
+                check_folder(Path(group["dest"]))
+            except (OSError, ValueError) as error:
+                notices.append(str(error))
+                continue
+        yield group
 
 
 class Organizer:
@@ -82,6 +101,14 @@ class Organizer:
     def configure(self, config):
         checked=validate(config)
         with self.writer():
+            # Revalidate newly selected folders. An edit to layout or keywords may
+            # carry unchanged, currently unavailable paths from another inbox.
+            try:
+                previous = configured_folders(self.config()) if self.rules.exists() else set()
+            except (ValueError, KeyError, TypeError):
+                previous = set()
+            for _, folder in configured_folders(checked) - previous:
+                check_folder(Path(folder))
             temp=self.rules.with_suffix(".new")
             with temp.open("w",encoding="utf8") as f:
                 json.dump(checked,f,ensure_ascii=False,indent=2)
@@ -128,7 +155,7 @@ class Organizer:
         groups,*_=suggestions(files,self.projects,config,False)
         with closing(self.connect()) as db:
             ignored={r[0] for r in db.execute("SELECT id FROM dismissed")}
-        return len({row["path"] for group in groups
+        return len({row["path"] for group in available_groups(groups, [])
                     if group["action"] in ARCHIVE_ACTIONS and group["id"] not in ignored
                     for row in group["items"]})
 
@@ -150,6 +177,9 @@ class Organizer:
                         raise ValueError("请选择整理源和有效范围")
                     inboxes = [sources[source_name]]
                     config = {**validate({**config,"inboxes":inboxes,"days":days}), "desk":True}
+                else:
+                    # The legacy scan always uses its configured archive root.
+                    check_folder(Path(config["archive"]))
             except (OSError,ValueError) as error:
                 # History and undo remain available when a configured directory goes offline.
                 notices.append("整理规则暂不可用："+str(error))
@@ -161,8 +191,8 @@ class Organizer:
             for value in inboxes:
                 root=local_path(value)
                 try:
-                    safe_directory(root)
-                    if not physical(root).is_dir() or protected_directory(root):
+                    check_folder(root)
+                    if not physical(root).is_dir():
                         raise ValueError("目录不可用或受保护")
                     candidates,mode=locations(None if source_name else self.source,root)
                     backends.append(mode)
@@ -183,9 +213,10 @@ class Organizer:
                 groups,active,guarded,waiting=suggestions(files,self.projects,config,duplicates)
             with closing(self.connect()) as db:
                 ignored={r[0] for r in db.execute("SELECT id FROM dismissed")}
-            self.proposals={g["id"]:g for g in groups if g["id"] not in ignored}
+            self.proposals={g["id"]:g for g in available_groups(groups, notices) if g["id"] not in ignored}
             self.scan_options=stored_key
-            self.preview_config=config
+            self.scan_scope = ({k:config[k] for k in ("desk","inboxes","days")}
+                               if config.get("desk") else {})
             self.snapshot={"proposals":[self.summary(g) for g in self.proposals.values()],
                            "proposedFiles":len({r["path"] for g in self.proposals.values() for r in g["items"]}),
                            "duplicateBytes":sum(r["size"] for g in self.proposals.values() if g["action"]=="duplicate" for r in g["items"]),
@@ -205,7 +236,7 @@ class Organizer:
         with self.lock:
             current=self.proposals.get(group)
             if not current:raise ValueError("提案已更新，请重新扫描")
-            return [{k:r[k] for k in ("id","name","path","size","reason","canRecycle") if k in r}
+            return [{k:r[k] for k in ("id","name","path","size","reason","canRecycle","project_id") if k in r}
                     for r in current["items"]]
 
     def thumbnail_path(self, group, item):
@@ -449,10 +480,12 @@ class Organizer:
                 not isinstance(group,str) or group not in selection for group in recycle_groups):
             raise ValueError("请重新确认待回收分组")
         with self.writer():
-            if self.scan_options != key(self.config()):
+            config = self.config()
+            if self.scan_options != key(config):
                 raise ValueError("规则已变化，请重新扫描")
-            config = self.preview_config
+            config.update(self.scan_scope)
             rows = []
+            project_rows = []
             for group, ids in selection.items():
                 current = self.proposals.get(group)
                 if not current or not isinstance(ids,list) or not ids or any(not isinstance(x,str) for x in ids):
@@ -465,7 +498,19 @@ class Organizer:
                     if current.get("category")!="安装包" or not all(r.get("canRecycle") for r in matched):
                         raise ValueError("仅可回收已过等待期的安装包")
                     matched = [{**r,"action":"installer"} for r in matched]
+                if current.get("category")=="项目":
+                    project_rows.extend(matched)
                 rows.extend(matched)
+            for folder in {Path(row["path"]).parent for row in rows}:
+                check_folder(folder)
+            if project_rows:
+                # Repeat the preview's routing against live IDs and overrides before
+                # journaling any item. The row ID binds project_id, route and destination.
+                files = {Path(r["path"]):r["sig"] for r in project_rows}
+                fresh, *_ = desk_groups(files,self.projects,config)
+                allowed_ids = {r["id"] for g in fresh if g["category"]=="项目" for r in g["items"]}
+                if any(r["id"] not in allowed_ids for r in project_rows):
+                    raise ValueError("项目归属或目标目录已变化，请重新扫描")
             title = current["title"] if len(selection)==1 else "整理选中 · "+str(len(selection))+" 组"
             batch=uuid.uuid4().hex
             ops=[]

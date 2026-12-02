@@ -197,6 +197,8 @@ def audit(base, output):
             os.utime(tool,(when,when))
         (downloads/"legacy.txt").touch()
         os.utime(downloads/"legacy.txt",(-43200,-43200))
+        # The saved custom source is now protected. Downloads must still work.
+        (custom/"Widget.sln").touch()
         click("downloads")
         march=page.locator(".cat-row-left").filter(has_text="2023-03")
         april=page.locator(".cat-row-left").filter(has_text="2023-04")
@@ -247,21 +249,29 @@ def audit(base, output):
         # Each file has one candidate ID. Their two distinct projects have equivalent
         # Windows folder names, so both moves must use the ordinary type route.
         projects=desktop._projects
-        project_ids=set()
+        project_ids={}
         for title,stem in (("Studio","north"),("STUDIO","south")):
             project_root=base/(stem+" project")
             project_root.mkdir()
             anchor=project_root/"scene.blend"
             anchor.touch()
             pid=projects.create_and_attach(title,str(project_root),str(anchor))
-            project_ids.add(pid)
+            project_ids[title]=pid
             path=downloads/(stem+".png")
             path.write_bytes(stem.encode())
             with closing(projects.connect()) as db, db:
                 db.execute("INSERT INTO member VALUES(?,?,?,'folder','fixture','',1)",
                            (pid,os.path.normcase(str(path)),str(path)))
-        assert len(project_ids)==2
+        assert len(set(project_ids.values()))==2
+        projects.display_action(project_ids["STUDIO"],"archive")
         click("downloads")
+        page.locator(".dest-code").filter(has_text=str(Path("项目")/"Studio")).wait_for()
+        projects.display_action(project_ids["STUDIO"],"restore")
+        click("apply")
+        page.get_by_role("status").filter(has_text="重新扫描").wait_for()
+        assert all((downloads/(stem+".png")).exists() for stem in ("north","south"))
+        assert not (base/"新的归档根"/"项目").exists()
+        click("refresh")
         page.locator(".gallery-grid").wait_for()
         page.locator("[data-option=layout]").select_option("flat")
         destination=base/"新的归档根"/"图片"
@@ -275,6 +285,7 @@ def audit(base, output):
             assert not (downloads/(stem+".png")).exists()
         assert not (destination.parent/"项目").exists()
         print("PASS separate Studio and STUDIO IDs: north.png and south.png archived by type",flush=True)
+        print("PASS protected inactive inbox and rejected stale project preview after restore",flush=True)
         click("overview")
         page.locator("[data-first-library]").wait_for()
         for w,h in [*sizes,(650,480)]:

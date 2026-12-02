@@ -120,6 +120,43 @@ class WorkspaceRouting(unittest.TestCase):
                          {n:n.encode() for n in ("Program.cs","App.xaml","Widget.sln","Widget.csproj")})
         self.assertFalse(self.archive.exists())
 
+    def test_saved_protected_custom_inbox_does_not_block_desktop(self):
+        custom = self.base/"Widget"
+        custom.mkdir()
+        self.org.configure({**self.org.config(),"customInbox":str(custom)})
+        (custom/"Widget.sln").touch()
+        (custom/"Program.cs").write_bytes(b"source")
+        (self.source/"notes.txt").write_bytes(b"notes")
+        self.org = Organizer(self.base)
+        blocked = self.org.scan(source_name="custom")
+        self.assertEqual(blocked["proposals"],[])
+        self.assertTrue(blocked["notices"])
+        snap = self.org.scan(source_name="desktop")
+        self.assertEqual(snap["notices"],[])
+        group, = snap["proposals"]
+        item, = self.org.detail(group["id"])
+        self.assertEqual(item["name"],"notes.txt")
+        batch = self.org.apply(group["id"],[item["id"]])
+        self.assertEqual((batch["done"],batch["issues"]),(1,[]))
+        self.assertEqual((self.archive/"文档"/"notes.txt").read_bytes(),b"notes")
+        self.assertEqual((custom/"Program.cs").read_bytes(),b"source")
+
+    def test_protected_destination_affects_only_its_group(self):
+        override = self.base/"pictures"
+        override.mkdir()
+        self.org.configure({**self.org.config(),"destinations":{str(self.archive/"图片"):str(override)}})
+        (override/"Widget.sln").touch()
+        (self.source/"notes.txt").touch()
+        self.org.configure({**self.org.config(),"projectKeywords":{}})
+        self.assertEqual(self.org.scan(source_name="desktop")["notices"],[])
+        (self.source/"poster.png").touch()
+        snap = self.org.scan(source_name="desktop")
+        self.assertTrue(any(str(override) in notice for notice in snap["notices"]))
+        group, = snap["proposals"]
+        self.assertEqual(group["preview"][0]["name"],"notes.txt")
+        self.assertEqual(self.org.apply(group["id"],[group["preview"][0]["id"]])["done"],1)
+        self.assertTrue((self.source/"poster.png").exists())
+
     def test_descriptor_suffixes_protect_descendants_and_leave_siblings_available(self):
         from mutation_policy import path_allowed
         root = self.base/"Widget"

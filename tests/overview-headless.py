@@ -129,7 +129,7 @@ def audit(base, output):
         primary.click()
         page.locator(".org-main .stage").wait_for()
         overview.click()
-        connect = card.get_by_role("button", name="连接 Everything")
+        connect = grid.get_by_role("button", name="连接 Everything")
         connect.click()
         picker = page.locator("#pick-index-tool")
         assert picker.evaluate("el=>el===document.activeElement")
@@ -170,6 +170,7 @@ def audit(base, output):
         refresh.click()
         page.get_by_text("历史快照", exact=False).first.wait_for()
         done(6)
+        assert grid.locator(".home-files").is_visible() and grid.locator(".disk").is_visible()
         grid.locator("[data-search]").fill("快照示例")
         page.locator("[data-items] [data-item]").filter(has_text="快照示例").first.wait_for()
         assert page.evaluate("redNotices")==[] and not errors, errors
@@ -185,7 +186,7 @@ def audit(base, output):
         assert failure["status"]=="error" and failure["id"]==7
         assert page.evaluate("redNotices")==[failure["message"]]
         assert toast.inner_text()==failure["message"] and error.is_hidden()
-        assert failure["message"] not in card.inner_text()
+        assert failure["message"] not in grid.inner_text()
         assert toast.bounding_box()["y"] >= grid.evaluate("g=>g.getBoundingClientRect().bottom")
         assert api.page({"kind":"文件", "text":"快照示例"},0)["count"]==1
         assert not errors, errors

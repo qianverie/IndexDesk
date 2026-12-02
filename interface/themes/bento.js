@@ -35,13 +35,13 @@ window.themeHost.register("bento",(root,c)=>{
     <main class="org-main" data-organizer hidden></main>
     <main class="grid" data-home>
       <section class="first-library" data-first-library hidden aria-labelledby="first-library-title">
-        <h2 id="first-library-title"><span class="scope-emblem" aria-hidden="true">${c.icon("folder")}</span>本机文件整理</h2>
+        <div class="library-connection"><h2 id="first-library-title"><span class="scope-emblem" aria-hidden="true">${c.icon("folder")}</span>本机文件整理</h2>
         <p data-index-availability></p>
-        <div><button class="btn y" data-open-organizer>打开文件整理台</button><button class="btn" data-action="connect-index">连接 Everything</button></div>
+        <div><button class="btn y" data-open-organizer>打开文件整理台</button><button class="btn" data-action="connect-index">连接 Everything</button></div></div>
       </section>
       <section class="t search"><div class="hero-top"><div><h2 data-salute></h2><small data-greeting></small></div><div data-hero-scope></div></div><div data-hero-input></div><div>
       <div class="sug" data-index-tips>${[["week","本周的图片"],["png","PNG 图片"],["video","最近的视频"],["documents","本周修改的文档"]].map(([key,label])=>`<button data-suggest="${key}"><span>${label}</span></button>`).join("")}</div>
-      <div class="sug" data-app-tips hidden><button data-view="应用"><span>全部应用</span></button><button data-view="桌面"><span>桌面快捷方式</span></button></div></div></section>
+      <div class="sug" data-app-tips hidden><button data-view="应用"><span>全部应用</span></button><button data-view="桌面"><span>桌面快捷方式</span></button></div></div><div data-history-tools hidden></div></section>
       <section class="t home-shortcuts">${title("folder","常用位置",more("系统入口","data-all-shortcuts"))}
         <div class="home-shortcut-grid" data-home-shortcuts id="bento-places"></div>
         <button type="button" class="home-expand" data-expand-places aria-controls="bento-places" aria-expanded="false" hidden>更多位置</button></section>
@@ -229,7 +229,12 @@ window.themeHost.register("bento",(root,c)=>{
     organizerEntry.hidden=showOrganizer;
     $("[data-home]").hidden=projectsOpen||!home||showOrganizer;
     const setup=s.data?.ready===false;
-    $("[data-first-library]").hidden=!setup && s.data?.everythingConnected!==false;
+    const historyOnly=s.data?.ready && s.data.everythingConnected===false;
+    const setupCard=$("[data-first-library]"), historyTools=$("[data-history-tools]");
+    setupCard.hidden=!setup;
+    historyTools.hidden=!historyOnly;
+    const connection=$(".library-connection"), connectionHost=historyOnly?historyTools:setupCard;
+    if(connection.parentElement!==connectionHost)connectionHost.append(connection);
     $("[data-index-availability]").textContent=setup
       ?"桌面和下载目录可直接整理。全盘搜索尚未连接 Everything。"
       :"Everything 暂未连接。文件搜索使用历史快照，本机目录仍可整理。";

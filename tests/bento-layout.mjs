@@ -66,7 +66,7 @@ export async function audit({run,until,click,send,overview,capture,reopen}){
         const name=window.fixtureNames[i]||("样本应用 "+i);
         return {key:"app:fixture"+i,name,path:"C:\\Fixture\\"+name+".exe",category:"实用工具",kind:"应用",extension:"exe"};
       });
-      s.data={...s.data,ready,everythingConnected:ready,appsReady:true,groups:[{kind:"应用",name:"实用工具",count}]};
+      s.data={...s.data,ready,appsReady:true,groups:[{kind:"应用",name:"实用工具",count}]};
       host.event("summary");
     },ready,count);
     await until(n=>document.querySelector("#alternate-theme").shadowRoot.querySelectorAll("[data-launch-entry]").length===n,count);

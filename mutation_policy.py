@@ -10,7 +10,7 @@ BLOCKED = {".git", ".hg", ".svn", "node_modules", "venv", ".venv", "programdata"
            "cleanup-quarantine", "indexdesk quarantine", "everythingfilecatalog"}
 SENSITIVE = {"credentials", "protect", "vault", "crypto", "localstate",
              "user data backup", "microsoftedgebackups", "login data", "cookies"}
-MARKERS = (".git", ".hg", "package.json", "pyproject.toml", "Cargo.toml", "project.godot",
+MARKERS = (".git", ".hg", "package.json", "pyproject.toml", "Cargo.toml", "go.mod", "project.godot",
            "venv", ".venv", "pyvenv.cfg", "App/AppInfo/appinfo.ini", "PortableApps.comLauncher.ini")
 PROTECTED_NAMES = {"desktop.ini", "thumbs.db", "autorun.inf", "ntuser.dat", "ntuser.ini",
                    "pagefile.sys", "hiberfil.sys", "swapfile.sys"}

@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 from organizer import Organizer
-from organizer_rules import defaults
+from organizer_rules import defaults, PROJECT_EXT
+from projects import ENGINEERING
 
 
 class WorkspaceRouting(unittest.TestCase):
@@ -65,6 +66,54 @@ class WorkspaceRouting(unittest.TestCase):
         self.assertFalse(self.archive.exists())
         self.assertFalse(override.exists())
         self.assertEqual(sorted(p.name for p in self.source.iterdir()),sorted(names))
+
+    def test_unindexed_engineering_files_protected_at_preview_and_execution(self):
+        names = [f"draft.{ext.upper()}" for ext in ENGINEERING | {"csproj", "sln", "vcxproj"}]
+        for name in names:
+            (self.source/name).write_bytes(b"source")
+        normal = self.source/"note.txt"
+        normal.touch()
+        for scope in ("desktop","custom"):
+            self.org.configure({**self.org.config(),"customInbox":str(self.source)})
+            group, = self.org.scan(source_name=scope)["proposals"]
+            self.assertEqual([r["name"] for r in self.org.detail(group["id"])], [normal.name])
+        # Simulate proposals from the older policy and pass their genuine IDs to execute.
+        with patch("organizer.PROJECT_EXT", PROJECT_EXT - {"csproj","xcf"}):
+            preview = self.scan()
+        selection = {g["id"]:[row["id"] for row in self.org.detail(g["id"])] for g in preview}
+        batch = self.org.apply_selection(selection)
+        self.assertEqual(batch["done"],1,batch)
+        self.assertEqual({Path(i["path"]).suffix.lower() for i in batch["issues"]},{".csproj",".xcf"})
+        self.assertTrue(all((self.source/name).read_bytes()==b"source" for name in names))
+        self.assertEqual((self.archive/"文档"/normal.name).read_bytes(), b"")
+
+    def test_project_marker_appearing_after_preview_protects_source(self):
+        path = self.source/"notes.txt"
+        path.touch()
+        group, = self.scan()
+        (self.source/"go.mod").touch()
+        with self.assertRaises(ValueError):
+            self.org.apply(group["id"],[group["preview"][0]["id"]])
+        self.assertTrue(path.exists())
+        self.assertEqual(self.scan(),[])
+
+    def test_pre_epoch_and_normal_files_scan_with_history(self):
+        (self.source/"first.txt").touch()
+        group, = self.scan()
+        batch = self.org.apply(group["id"],[group["preview"][0]["id"]])
+        self.org.configure({**self.org.config(),"layout":"month","days":0})
+        old = self.source/"old.txt"
+        old.touch()
+        os.utime(old,(-43200,-43200))
+        (self.source/"normal.txt").touch()
+        self.assertLess(old.stat().st_mtime_ns,0)
+        for options in ({"source_name":"desktop"},{}):
+            snap = self.org.scan(**options)
+            self.assertEqual(snap["proposedFiles"],2)
+            old_group = next(g for g in snap["proposals"] if g["preview"][0]["name"]==old.name)
+            self.assertEqual(Path(old_group["dest"]).name,"1969-12")
+            self.assertEqual(snap["history"][0]["id"],batch["id"])
+        self.assertTrue(self.org.history()[0]["undoable"])
 
     def test_invalid_custom_scope_keeps_preferences_and_history(self):
         (self.source/"文件.md").touch()

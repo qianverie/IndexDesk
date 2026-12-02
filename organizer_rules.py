@@ -1,7 +1,7 @@
 """Read-only discovery and explanations for the organizer's inboxes."""
 from collections import defaultdict
 from contextlib import closing, contextmanager, ExitStack
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import json
 import ntpath
@@ -16,9 +16,10 @@ from cleanup import identity, metadata_handle
 from organizer_win32 import locked_directories
 from mutation_policy import name_allowed, path_allowed
 from organizer_fs import full_digest, physical, safe_directory, sample, stamp
-from projects import ENGINEERING, check_project_root
+from projects import ENGINEERING, MODELS, check_project_root
 
-PROJECT_EXT = {"blend","psd","psb","aep","prproj","rpp","kra","kdenlive","sln","uproject","gltf","obj","fbx","ai","fig"}
+PROJECT_EXT = ENGINEERING | MODELS | {"psb","sln","slnx","csproj","vbproj","fsproj","vcxproj",
+                                     "uproject","fbx","ai","fig"}
 ASSET_KINDS = {"图片","视频","音频","文档"}
 VERSION = re.compile(r"(?:[\s_.-]+(?:v(?:er)?[._-]?\d+(?:\.\d+)*|final\d*|最终版?\d*|副本\d*)|[\s_-]*[（(]\d+[）)])+$", re.I)
 SAFE_NAME = re.compile(r'^[^<>:"/\\|?*\x00-\x1f]{1,96}$')
@@ -134,10 +135,9 @@ def check_dedicated_folder(project, anchor, projects, config):
                 raise ValueError("此目录与其他工程共用")
     # A new engineering file may precede the catalog notification.
     with os.scandir(physical(root)) as entries:
-        engineering_suffixes = ENGINEERING | PROJECT_EXT
         for entry in entries:
             path = root / entry.name
-            if path.suffix.lower()[1:] in engineering_suffixes and path not in anchors:
+            if path.suffix.lower()[1:] in PROJECT_EXT and path not in anchors:
                 raise ValueError("此目录包含未确认归属的工程文件")
 
 
@@ -185,8 +185,21 @@ def locations(source, root):
 def moment(value):
     try:
         return datetime.fromisoformat(value.replace("Z","+00:00")).timestamp()
-    except (ValueError,TypeError,AttributeError,OverflowError):
+    except (ValueError,TypeError,AttributeError,OverflowError,OSError):
         return 0
+
+
+def archive_month(modified_ns):
+    seconds = modified_ns // 1_000_000_000
+    try:
+        date = datetime.fromtimestamp(seconds)
+    except (OSError, OverflowError, ValueError):
+        # Windows localtime rejects pre-epoch dates. Use their UTC month.
+        try:
+            date = datetime(1970, 1, 1) + timedelta(seconds=seconds)
+        except OverflowError:
+            return ""
+    return f"{date.year:04d}-{date.month:02d}"
 
 
 def relations(projects, paths):
@@ -325,7 +338,7 @@ def suggestions(files, projects, config, duplicates):
         for p in cluster:pending.pop(p,None)
     for p,sig in pending.items():
         category=kind_of(p)
-        month=datetime.fromtimestamp(sig[3]/1e9).strftime("%Y-%m")
+        month=archive_month(sig[3])
         dest=Path(config["archive"])/config["mapping"].get(category,category)/month
         add("archive",category+" · "+month,dest,p,"已超过整理等待期，未找到已知项目归属")
     ordered=[]
@@ -351,14 +364,33 @@ def desk_type(path, config):
     return {"视频":"音视频", "音频":"音视频", "压缩文件":"压缩包"}.get(kind, "其他")
 
 
-def desk_groups(files, projects, config, recycle_installers):
+def desk_project_name(path, hints, active_names, keywords):
+    candidates = {pid for pid, _, _ in hints if pid in active_names}
+    if candidates:
+        return active_names[next(iter(candidates))] if len(candidates)==1 else ""
+
+    stem = path.stem.casefold()
+    names = {title for title, words in keywords.items()
+             if any(word.casefold() in stem for word in (title, *words))}
+    configured = {name.casefold() for name in names}
+    candidates = [pid for pid, title in active_names.items()
+                  if title.casefold() in stem or title.casefold() in configured]
+    # Keep one entry per project ID even when Windows would use the same folder.
+    if candidates:
+        if len(candidates)==1:
+            title = active_names[candidates[0]]
+            if configured <= {title.casefold()}:
+                return title
+        return ""
+    return next(iter(names)) if len(names)==1 else ""
+
+
+def desk_groups(files, projects, config):
     owners, hints, active, excluded = relations(projects, list(files))
     blocked = {path for path, _ in excluded} | set(owners)
     roots = project_roots(projects, {parent for path in files for parent in path.parents})
-    keywords = dict(config["projectKeywords"])
-    active_names = {p["id"]:p["title"] for p in active if name_allowed(p["title"]) and SAFE_NAME.fullmatch(p["title"])}
-    for name in active_names.values():
-        keywords.setdefault(name, [])
+    active_names = {p["id"]:p["title"] for p in active}
+    installer_cutoff = time.time() - config["installerDays"] * 86400
     groups = {}
     guarded = waiting = 0
     for path, sig in sorted(files.items()):
@@ -369,24 +401,22 @@ def desk_groups(files, projects, config, recycle_installers):
         if config["days"] and sig[3]/1e9 > time.time()-config["days"]*86400:
             waiting += 1
             continue
-        matches = {active_names[pid] for pid, _, _ in hints[folded] if pid in active_names}
-        stem = path.stem.casefold()
-        if not matches:
-            matches = {name for name, words in keywords.items() if any(w.casefold() in stem for w in [name, *words])}
+        name = desk_project_name(path, hints[folded], active_names, config["projectKeywords"])
         category = desk_type(path, config)
-        route = Path("项目") / matches.pop() if len(matches)==1 else Path(category)
+        route = Path("项目") / name if name_allowed(name) and SAFE_NAME.fullmatch(name) else Path(category)
         project = len(route.parts)==2
         if not project and config["layout"]=="month":
-            route /= datetime.fromtimestamp(sig[3]/1e9).strftime("%Y-%m")
+            route /= archive_month(sig[3])
         default = Path(config["archive"]) / route
         dest = Path(config["destinations"].get(str(default), default))
         title = route.parts[-1] if project else category
-        action = "installer" if not project and category=="安装包" and recycle_installers else "archive"
         group = groups.setdefault(str(default), {"title":title, "category":"项目" if project else category,
             "route":str(route), "defaultDest":str(default), "dest":str(dest), "source":str(path.parent),
-            "action":action, "items":[]})
+            "action":"archive", "items":[]})
         row = dict(path=str(path), name=path.name, size=sig[2], sig=sig, dest=str(dest),
-                   action=action, reason=str(route), desk=True)
+                   action="archive", reason=str(route), desk=True)
+        if group["category"]=="安装包":
+            row["canRecycle"] = sig[3]/1e9 <= installer_cutoff
         row["id"] = key(row)
         group["items"].append(row)
     for group in groups.values():

@@ -67,6 +67,57 @@ class OrganizerP1(unittest.TestCase):
         pid = self.desktop._projects.create_and_attach("Studio", str(root), str(anchor))
         return root, pid
 
+    def test_desk_monthly_recycle_scope_applies_only_to_confirmed_group(self):
+        for month in (3,4):
+            path = self.file(f"tool-{month}.msi")
+            when = datetime(2023,month,15).timestamp()
+            os.utime(path,(when,when))
+        fresh = self.file("fresh.exe")
+        self.desktop.organizer_config({**self.config,"customInbox":str(self.inbox),"layout":"month"})
+        groups = self.desktop.organizer_workspace("custom")["proposals"]
+        march, april, recent = groups
+        self.assertTrue(all(g["action"]=="archive" for g in groups))
+        selected = {g["id"]:[g["items"][0]["id"]] for g in groups}
+        with self.assertRaises(ValueError):
+            self.desktop.organizer_execute(selected,[recent["id"]])
+        del selected[recent["id"]]
+        result = self.desktop.organizer_execute(selected,[march["id"]])
+        self.assertEqual(result["done"],2,result)
+        self.assertEqual([p.read_bytes() for p in self.bin.iterdir()],[b"tool-3.msi"])
+        self.assertEqual((Path(april["dest"])/"tool-4.msi").read_bytes(),b"tool-4.msi")
+        self.assertTrue(fresh.exists())
+        self.assertEqual(self.desktop.organizer_undo(result["id"])["undone"],2)
+
+    def test_desk_ambiguous_project_ids_fall_back_for_hints_and_titles(self):
+        _, first = self.project()
+        second_root = self.base/"other"
+        second_root.mkdir()
+        anchor = second_root/"other.blend"
+        anchor.touch()
+        projects = self.desktop._projects
+        second = projects.create_and_attach("Studio",str(second_root),str(anchor))
+        self.assertNotEqual(first,second)
+        hint = self.file("unlabelled.png")
+        title = self.file("Studio-cover.jpg")
+        self.desktop.organizer_config({**self.config,"customInbox":str(self.inbox)})
+        with closing(projects.connect()) as db:
+            with db:
+                for pid in (first,second):
+                    db.execute("INSERT INTO member VALUES(?,?,?,'folder','fixture','',1)",
+                               (pid,os.path.normcase(str(hint)),str(hint)))
+            for spelling in ("Studio","STUDIO"):
+                with self.subTest(spelling=spelling):
+                    with db:
+                        db.execute("UPDATE project SET title=? WHERE id=?",(spelling,second))
+                    group, = self.desktop.organizer_workspace("custom")["proposals"]
+                    self.assertEqual(group["route"],"图片")
+                    self.assertEqual({r["name"] for r in group["items"]},{title.name,hint.name})
+            with db:
+                db.execute("DELETE FROM member WHERE project_id=? AND key=?",(second,os.path.normcase(str(hint))))
+            groups = self.desktop.organizer_workspace("custom")["proposals"]
+            self.assertEqual({r["name"]:g["route"] for g in groups for r in g["items"]},
+                             {title.name:"图片", hint.name:str(Path("项目")/"Studio")})
+
     def test_default_shell_folders_and_four_installer_suffixes(self):
         folders = {"Desktop": self.base / "desktop", "Personal": self.base / "docs",
                    "{374DE290-123F-4565-9164-39C4925E467B}": self.base / "downloads"}
@@ -316,7 +367,7 @@ class OrganizerP1(unittest.TestCase):
             browser = playwright.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
             page = browser.new_page()
             page.set_content('<main><header class="top"></header><section data-organizer hidden></section></main>')
-            for name in ("organizer_workspace","organizer_config","organizer_execute","organizer_undo"):
+            for name in ("organizer_workspace","organizer_config","organizer_execute","organizer_undo","organizer_history"):
                 page.expose_function(name, getattr(self.desktop, name))
             page.expose_function("organizer_choose_folder", lambda:str(self.inbox))
             page.evaluate("window.organizer_thumbnail = async () => null")
@@ -334,7 +385,9 @@ class OrganizerP1(unittest.TestCase):
                     other = "Studio" if category=="安装包" else "安装包"
                     page.get_by_label("勾选整组 "+other).uncheck()
                     page.get_by_label("勾选整组 "+category).check()
-                    page.get_by_role("button",name="一键整理选中").click()
+                    page.locator('[data-do="apply"]').click()
+                    if category=="安装包":
+                        page.get_by_role("button",name="确认回收并整理").click()
                     expect(page.get_by_role("heading",name="整理完成")).to_be_visible()
                     self.assertTrue(all(not p.exists() for p in paths))
                     if category=="Studio":

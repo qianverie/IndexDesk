@@ -94,8 +94,11 @@ class Organizer:
         roots=[Path(x) for x in config["inboxes"]]
         if p.parent not in roots or (not checked_root and protected_directory(p.parent)) or p.name.startswith((".","~","$")):
             return False
+        extension = p.suffix.lower()[1:]
+        if extension in PROJECT_EXT:
+            return False
         if config.get("desk"):
-            if p.suffix.lower()[1:] in PROJECT_EXT | {"torrent","part","crdownload","tmp","sys","dll"}:
+            if extension in {"torrent","part","crdownload","tmp","sys","dll"}:
                 return False
         elif not (kind_of(p) or is_installer(p, config)):
             return False
@@ -129,8 +132,10 @@ class Organizer:
                     if group["action"] in ARCHIVE_ACTIONS and group["id"] not in ignored
                     for row in group["items"]})
 
-    def scan(self, duplicates=False, *, source_name=None, days=0, recycle_installers=False):
+    def scan(self, duplicates=False, *, source_name=None, days=0):
         with self.lock:
+            self.proposals = {}
+            self.snapshot = self.scan_options = None
             files, notices, backends = {}, [], []
             stored_config = defaults()
             try:
@@ -173,7 +178,7 @@ class Organizer:
                 except (ValueError,OSError) as error:
                     notices.append(str(root)+" · "+str(error))
             if source_name:
-                groups,active,guarded,waiting=desk_groups(files,self.projects,config,recycle_installers)
+                groups,active,guarded,waiting=desk_groups(files,self.projects,config)
             else:
                 groups,active,guarded,waiting=suggestions(files,self.projects,config,duplicates)
             with closing(self.connect()) as db:
@@ -200,7 +205,8 @@ class Organizer:
         with self.lock:
             current=self.proposals.get(group)
             if not current:raise ValueError("提案已更新，请重新扫描")
-            return [{k:r[k] for k in ("id","name","path","size","reason")} for r in current["items"]]
+            return [{k:r[k] for k in ("id","name","path","size","reason","canRecycle") if k in r}
+                    for r in current["items"]]
 
     def thumbnail_path(self, group, item):
         with self.lock:
@@ -250,6 +256,8 @@ class Organizer:
             raise ValueError("文件已固定、标记保留或近期使用过，保留原位")
         if not self.allowed(src,config) or stamp(src)!=row["sig"]:
             raise ValueError("文件已变化或现在受保护，请重新扫描")
+        if row["action"]=="installer" and row["sig"][3]/1e9 > time.time()-config["installerDays"]*86400:
+            raise ValueError("安装包尚在等待期，保留原位")
         if physical(src.with_suffix(".torrent")).exists():
             raise ValueError("发现对应种子文件，已跳过")
         if self.projects and self.projects.owners_for_files([str(src)]):
@@ -431,9 +439,12 @@ class Organizer:
     def apply(self, group, ids):
         return self.apply_selection({group: ids})
 
-    def apply_selection(self, selection):
+    def apply_selection(self, selection, recycle_groups=()):
         if not isinstance(selection, dict) or not selection:
             raise ValueError("请选择要处理的文件")
+        if not isinstance(recycle_groups,(list,tuple)) or any(
+                not isinstance(group,str) or group not in selection for group in recycle_groups):
+            raise ValueError("请重新确认待回收分组")
         with self.writer():
             if self.scan_options != key(self.config()):
                 raise ValueError("规则已变化，请重新扫描")
@@ -447,6 +458,10 @@ class Organizer:
                 matched = [r for r in current["items"] if r["id"] in wanted]
                 if len(matched) != len(wanted):
                     raise ValueError("选中的文件已过期")
+                if group in recycle_groups:
+                    if current.get("category")!="安装包" or not all(r.get("canRecycle") for r in matched):
+                        raise ValueError("仅可回收已过等待期的安装包")
+                    matched = [{**r,"action":"installer"} for r in matched]
                 rows.extend(matched)
             title = current["title"] if len(selection)==1 else "整理选中 · "+str(len(selection))+" 组"
             batch=uuid.uuid4().hex

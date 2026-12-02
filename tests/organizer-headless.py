@@ -1,5 +1,6 @@
 """Audit the shipped page and organizer RPCs with headless Microsoft Edge and an isolated profile."""
 import argparse
+from datetime import datetime
 from contextlib import ExitStack
 from pathlib import Path
 import os
@@ -50,10 +51,13 @@ def audit(base, output):
     page_html = base/"app.html"
     page_html.write_text(desktop.page_html(organizer=True),encoding="utf8")
     rpc_names = {"preferences","summary","page","dashboard","organizer_workspace","organizer_thumbnail",
-                 "organizer_config","organizer_execute","organizer_undo","organizer_open_destination"}
+                 "organizer_config","organizer_execute","organizer_undo","organizer_history","organizer_open_destination"}
     picked = []
     opened = []
+    scan_failure = False
     def rpc(method, args):
+        if method=="organizer_workspace" and scan_failure:
+            raise OSError("测试目录扫描失败")
         if method=="organizer_open_destination":
             with patch("desktop.os.startfile",side_effect=opened.append):
                 return desktop.organizer_open_destination(*args)
@@ -184,6 +188,62 @@ def audit(base, output):
         page.get_by_role("button",name="截图",exact=False).first.click()
         page.locator(".gal-thumb").wait_for()
         assert page.locator(".gal-thumb img").count()==0
+        # Drive the real selection, confirmation, journal and archive through the UI.
+        # Replace only the Shell handoff so every test file stays in this sandbox.
+        for month in (3,4):
+            tool=downloads/f"tool-{month}.msi"
+            tool.write_bytes(tool.name.encode())
+            when=datetime(2023,month,15).timestamp()
+            os.utime(tool,(when,when))
+        (downloads/"legacy.txt").touch()
+        os.utime(downloads/"legacy.txt",(-43200,-43200))
+        click("downloads")
+        march=page.locator(".cat-row-left").filter(has_text="2023-03")
+        april=page.locator(".cat-row-left").filter(has_text="2023-04")
+        march.click()
+        click("recycle")
+        april.click()
+        assert "2023-04" in page.locator(".dest-code").inner_text()
+        assert page.locator('[data-do="recycle"]').inner_text()=="切换为回收站"
+        march.click()
+        assert page.locator(".dest-code").inner_text()=="Windows 回收站"
+        verify_sizes("monthly recycle selection")
+        shot("05-indexdesk2-monthly-recycle")
+        click("apply")
+        dialog=page.get_by_role("dialog")
+        dialog.wait_for()
+        assert dialog.locator("li").all_text_contents()==[str(Path("安装包")/"2023-03")+" · 1 项"]
+        assert "1 组共 1 项" in dialog.inner_text()
+        for control in dialog.get_by_role("button").all():
+            assert control.evaluate("""el=>{const r=el.getBoundingClientRect();
+                return el.contains(el.getRootNode().elementFromPoint(r.x+r.width/2,r.y+r.height/2));}""")
+        shot("06-indexdesk2-recycle-confirm")
+        click("cancel")
+        assert sorted(p.name for p in downloads.iterdir())==["legacy.txt","tool-3.msi","tool-4.msi"]
+        click("apply")
+        shell=base/"shell-fixture"
+        shell.mkdir()
+        def recycle(path, *, verify):
+            verify()
+            assert Path(path).parent==downloads
+            Path(path).rename(shell/Path(path).name)
+        with patch("organizer.recycle",side_effect=recycle):
+            click("confirmRecycle")
+            page.get_by_role("heading",name="整理完成").wait_for()
+        assert [p.read_bytes() for p in shell.iterdir()]==[b"tool-3.msi"]
+        assert (base/"新的归档根"/"安装包"/"2023-04"/"tool-4.msi").is_file()
+        assert (base/"新的归档根"/"文档"/"1969-12"/"legacy.txt").is_file()
+        # Start with no cached snapshot and an RPC failure. History must read the journal.
+        scan_failure=True
+        page.reload()
+        page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
+        page.get_by_text("测试目录扫描失败",exact=False).first.wait_for()
+        click("history")
+        page.locator(".hist-row").first.wait_for()
+        assert "已完成 3" in page.locator(".hist-row").first.inner_text()
+        shot("07-indexdesk2-history-after-scan-error")
+        print("PASS two installer months, cancel and confirm, 1969 archive, history after scan failure",flush=True)
+        scan_failure=False
         click("overview")
         page.locator("[data-first-library]").wait_for()
         for w,h in [*sizes,(650,480)]:

@@ -1021,14 +1021,17 @@ class Desktop:
     def organizer_scan(self, duplicates=False):
         return self._organizer.scan(duplicates is True)
 
-    def organizer_workspace(self, source="desktop", days=0, recycle_installers=False):
+    def organizer_workspace(self, source="desktop", days=0):
         with self._organizer.lock:
-            snap = self._organizer.scan(source_name=source, days=days, recycle_installers=recycle_installers is True)
+            snap = self._organizer.scan(source_name=source, days=days)
             groups = [{**group, "items":self._organizer.detail(group["id"])} for group in snap["proposals"]]
             return {**snap, "proposals":groups}
 
-    def organizer_execute(self, selection):
-        return self._organizer_index(self._organizer.apply_selection(selection))
+    def organizer_history(self):
+        return self._organizer.history()
+
+    def organizer_execute(self, selection, recycle_groups=()):
+        return self._organizer_index(self._organizer.apply_selection(selection, recycle_groups))
 
     def organizer_open_destination(self, group=None):
         with self._organizer.lock:
@@ -1478,7 +1481,7 @@ class Desktop:
                                              background_color=THEMES[self._appearance][1], text_select=True,
                                              frameless=True, easy_drag=False,
                                              hidden=background, focus=not background)
-        self._window.expose(self.organizer_workspace,self.organizer_execute,self.organizer_open_destination)
+        self._window.expose(self.organizer_workspace,self.organizer_execute,self.organizer_open_destination,self.organizer_history)
         self._window.expose(self.organizer_scan,self.organizer_detail,self.organizer_apply,self.organizer_undo,
                             self.organizer_dismiss,self.organizer_config,self.organizer_choose_folder,self.organizer_thumbnail)
         self._window.expose(self.cleanup_scan,self.cleanup_inspect,self.cleanup_entry,self.cleanup_keep,self.cleanup_copies,self.cleanup_stop_copies,self.cleanup_apply)

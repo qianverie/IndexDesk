@@ -33,7 +33,7 @@ window.themeHost.register("bento",(root,c)=>{
       </div>
     </div>
     <main class="org-main" data-organizer hidden></main>
-    <main class="grid" data-home>
+    <main class="grid bento-overview" data-home>
       <section class="first-library" data-first-library hidden aria-labelledby="first-library-title">
         <div class="library-connection"><h2 id="first-library-title"><span class="scope-emblem" aria-hidden="true">${c.icon("folder")}</span>本机文件整理</h2>
         <p data-index-availability></p>
@@ -228,6 +228,7 @@ window.themeHost.register("bento",(root,c)=>{
     organizer.show(showOrganizer);
     organizerEntry.hidden=showOrganizer;
     $("[data-home]").hidden=projectsOpen||!home||showOrganizer;
+    root.getRootNode().host.toggleAttribute("data-overview", !$("[data-home]").hidden);
     const setup=s.data?.ready===false;
     const historyOnly=s.data?.ready && s.data.everythingConnected===false;
     const setupCard=$("[data-first-library]"), historyTools=$("[data-history-tools]");
@@ -236,7 +237,7 @@ window.themeHost.register("bento",(root,c)=>{
     const connection=$(".library-connection"), connectionHost=historyOnly?historyTools:setupCard;
     if(connection.parentElement!==connectionHost)connectionHost.append(connection);
     $("[data-index-availability]").textContent=setup
-      ?"桌面和下载目录可直接整理。全盘搜索尚未连接 Everything。"
+      ?(s.data.everythingConnected?"Everything 已连接，尚未生成文件快照。":"桌面和下载目录可直接整理。全盘搜索尚未连接 Everything。")
       :"Everything 暂未连接。文件搜索使用历史快照，本机目录仍可整理。";
     const inHero=home&&!projectsOpen&&!showOrganizer;
     globalSearch.hidden=inHero;
@@ -1879,6 +1880,7 @@ window.themeHost.register("bento",(root,c)=>{
       input.focus();input.select();
     },
     unmount(){
+      root.getRootNode().host.removeAttribute("data-overview");
       stopAudio();enhance.dispose();launcherEvents.abort();organizer.dispose();
       if(settingsDialog.open && settingsDialog.slot)closeSettings("cancel",false);
       cleanupController?.release();cleanupPanel?.remove();

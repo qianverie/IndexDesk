@@ -66,6 +66,11 @@ class Fixture {
         if (File.Exists(Path.Combine(dir, "export-error"))) return 8;
         int dest = Array.IndexOf(args, "-export-csv");
         if (dest < 0 || dest+1 >= args.Length) return 1;
+        if (Path.GetFileName(args[dest+1]) == "everything.csv") {
+            int instance = Array.IndexOf(args, "-instance");
+            File.AppendAllLines(Path.Combine(dir, "exports.txt"),
+                new string[] { instance < 0 ? "(default)" : args[instance+1] });
+        }
         File.Copy(Path.Combine(dir, "files.csv"), args[dest+1], true);
         return 0;
     }

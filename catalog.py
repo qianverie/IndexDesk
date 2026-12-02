@@ -194,6 +194,10 @@ class EverythingUnavailable(RuntimeError):
     """The selected command line client or its Everything instance is offline."""
 
 
+class EverythingExportError(RuntimeError):
+    """A connected instance failed to produce its CSV listing."""
+
+
 class Everything:
     def __init__(self, data, instance, es_path=None):
         self.data = data
@@ -358,10 +362,10 @@ class Everything:
                 timeout=660,
             )
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
-            raise EverythingUnavailable(str(error)) from error
+            raise EverythingExportError(f"Everything 导出失败。{error}") from error
         if result.returncode or not destination.is_file():
             details = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
-            raise EverythingUnavailable(f"Everything 导出失败（{result.returncode}）。{details}")
+            raise EverythingExportError(f"Everything 导出失败（{result.returncode}）。{details}")
 
 
 @dataclass(frozen=True)

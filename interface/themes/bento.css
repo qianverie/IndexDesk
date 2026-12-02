@@ -617,6 +617,16 @@
   .grid:has(>.first-library:not([hidden])) [data-salute] br{display:none}
   .bento31 .grid[data-home]:has(>.first-library:not([hidden])) .ag:not(.expanded){grid-template-columns:repeat(5,minmax(0,1fr))}
 }
+@media(min-width:900px) and (max-height:720px){
+  .bento31:has(>.bento-overview:not([hidden])){padding:10px 14px;gap:8px}
+  .bento31 .bento-overview{row-gap:8px}
+}
+@media(min-width:900px) and (max-height:800px){
+  .bento31 .bento-overview[data-home]:has(>.first-library[hidden]){row-gap:8px}
+  .bento31 .bento-overview[data-home]:has(>.first-library[hidden])>:is(.t,.home-files){
+    padding:9px 12px;gap:6px
+  }
+}
 @media(min-width:900px) and (max-height:620px){
   .bento31 .grid[data-home]:has(>.first-library:not([hidden])) .ag:not(.expanded){grid-template-columns:repeat(6,minmax(0,1fr))}
 }

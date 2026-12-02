@@ -165,12 +165,16 @@ function chooseView(view) {
   loadPage();
 }
 
+let summaryRequest = 0;
 async function loadSummary(checkConnection = false) {
-  state.data = await api().summary(checkConnection);
-  if (state.source === null) state.source = state.data.source;
+  const request = ++summaryRequest;
+  const data = await api().summary(checkConnection);
+  if (request !== summaryRequest || data.sourceRevision < state.data?.sourceRevision) return;
+  state.data = data;
+  state.source = data.source;
   const select = id("source");
   if (![...select.options].some(option => option.value === state.source)) select.add(new Option(state.source, state.source));
-  select.value = state.source;
+  if (!id("settings").open) select.value = state.source;
   id("disk-title").textContent = state.data.roots ? "本机磁盘 · " + state.data.roots : "本机文件库";
   id("disk-subtitle").textContent = state.data.updated ? "更新 " + state.data.updated.slice(0, 10) : "Everything 索引";
   id("disk-dot").classList.toggle("ready", state.data.ready);
@@ -662,15 +666,15 @@ function showSettings(opener) {
   settingsDialog.querySelector(".settings-groups").scrollTop=0;
 }
 
-let requestingRefresh=false, pendingConnectionRefresh=false;
+let requestingRefresh=false, pendingSourceRefresh=null;
 async function startRefresh(rebuild = false, automatic = false, explicitConnection = false) {
   if(requestingRefresh || state.activeJob){
-    if(explicitConnection)pendingConnectionRefresh=true;
     return;
   }
   requestingRefresh=true;
   try {
     const job = await api().refresh(state.source || "", rebuild, automatic, explicitConnection);
+    if (job.sourceRevision < state.data?.sourceRevision) return;
     if (automatic) lastAutoAttempt = Date.now();
     state.activeJob = job.id;
     window.themeHost?.event("job");
@@ -682,7 +686,14 @@ async function startRefresh(rebuild = false, automatic = false, explicitConnecti
     jobTimer = setTimeout(checkJob, 360);
   } catch (error) {
     report(error);
-  } finally {requestingRefresh=false;}
+  } finally {requestingRefresh=false; refreshSavedSource();}
+}
+
+function refreshSavedSource() {
+  if (pendingSourceRefresh === null || requestingRefresh || state.activeJob) return;
+  const verify = pendingSourceRefresh;
+  pendingSourceRefresh = null;
+  startRefresh(false, false, verify);
 }
 
 let checkingShortcuts = false, checkShortcutsAgain = false;
@@ -718,38 +729,44 @@ function refreshIfDue() {
 }
 
 async function checkJob() {
+  const idAtRequest = state.activeJob;
   try {
     const job = await api().job();
-    if (job.status === "running" && job.appsReady && !state.data?.appsReady) {
-      await loadSummary();
-      await loadPage();
+    if (idAtRequest !== state.activeJob) return;
+    const stale = () => job.sourceRevision < state.data?.sourceRevision;
+    if (job.status === "running" && !stale()) {
+      if (job.appsReady && !state.data?.appsReady) {
+        await loadSummary();
+        await loadPage();
+      }
+      if (!stale()) {
+        status(job.message, true);
+        jobTimer = setTimeout(checkJob, 500);
+        return;
+      }
     }
-    if (job.status === "running") {
-      status(job.message, true);
-      jobTimer = setTimeout(checkJob, 500);
-      return;
-    }
+    if (!stale()) await loadSummary();
     state.activeJob = 0;
     window.themeHost?.event("job");
     id("refresh").disabled = false;
     id("rebuild").disabled = false;
+    id("export").disabled = !state.result?.count;
+    if (stale()) {
+      refreshSavedSource();
+      return;
+    }
     status(job.status === "error" ? "更新已结束" : job.message || "双击打开项目");
     if (job.status === "error") {
-      await loadSummary();
-      id("export").disabled = !state.result?.count;
-      if (!job.automatic || !state.data?.appsReady) notify(job.message, true);
+      if (!job.automatic || !state.data.appsReady) notify(job.message, true);
     } else {
-      await loadSummary();
       const host = window.themeHost;
       if (!job.automatic || host.streamFirst === host.streamLast) await loadPage();
       window.projectView?.refresh();
     }
-    if(pendingConnectionRefresh){
-      pendingConnectionRefresh=false;
-      startRefresh(false,false,true);
-    }
+    refreshSavedSource();
   } catch (error) {
     report(error);
+    if (state.activeJob === idAtRequest) jobTimer = setTimeout(checkJob, 1000);
   }
 }
 
@@ -770,9 +787,11 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   let sourceSaved=false;
   try{
     if(newSource || verify){
-      await api().configure_index_source(values.source,values.tool,verify);
-      state.source=values.source;
-      if(state.data)Object.assign(state.data,{source:values.source,indexTool:values.tool});
+      const saved=await api().configure_index_source(values.source,values.tool,verify);
+      if (saved.sourceRevision > state.data.sourceRevision) {
+        Object.assign(state.data,saved);
+        state.source=saved.source;
+      }
       sourceSaved=true;
     }
     if(Object.keys(changes).length)await host.saveSettings(changes);
@@ -783,7 +802,7 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   }finally{
     form.inert=false;savingSettings=false;settingsDialog.removeAttribute("aria-busy");
     if(settingsDialog.open)event.submitter.focus();
-    if(sourceSaved)startRefresh(false,false,verify);
+    if(sourceSaved){pendingSourceRefresh=verify;refreshSavedSource();}
   }
 });
 id("settings-button").addEventListener("click",()=>showSettings(id("settings-button")));

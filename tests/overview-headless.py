@@ -1,5 +1,6 @@
 """Audit the shipped overview using Desktop RPCs and an isolated, headless Microsoft Edge."""
 import argparse
+from contextlib import closing
 import json
 from pathlib import Path
 import struct
@@ -12,6 +13,7 @@ from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from overview_fixture import make_es, overview_fixture
+from catalog import PORTABLE_INSTANCE, read_source_options
 
 
 LAYOUT = """grid => {
@@ -20,11 +22,28 @@ LAYOUT = """grid => {
   const assert=(ok,message)=>{if(!ok)throw Error(message)};
   const fits=(a,b)=>a.left>=b.left-.5 && a.right<=b.right+.5 && a.top>=b.top-.5 && a.bottom<=b.bottom+.5;
   const metrics=el=>[el.scrollHeight,el.clientHeight,el.scrollWidth,el.clientWidth];
-  for(const el of [doc,app,grid,...grid.querySelectorAll('section,.ag,.home-shortcut-grid,.app-tile')].filter(visible)){
-    assert(el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth,el.className+' overflow '+metrics(el));
-  }
   const cards=[...grid.children].filter(visible);
-  assert(cards.length===4,'expected four cards');
+  const setup=!grid.querySelector('.first-library').hidden;
+  const view={left:0,top:0,right:innerWidth,bottom:innerHeight};
+  let buttons=0,titles=0;
+  const visibleToast=document.querySelector('#notice:not([hidden])');
+  function checkHit(el){
+    const b=rect(el);
+    assert(fits(b,view),'offscreen '+el.outerHTML.slice(0,140));
+    const title=el.matches('h2,h3,.disk-heading');
+    if(title)titles++;else if(el.matches('button'))buttons++;
+    const label=document.createRange();
+    const textNode=[...el.childNodes].find(n=>n.nodeType===Node.TEXT_NODE && n.textContent.trim());
+    if(title && textNode)label.selectNodeContents(textNode);
+    const target=title && textNode?label.getBoundingClientRect():b;
+    assert(el.contains(root.elementFromPoint(target.x+target.width/2,target.y+target.height/2)),
+           'covered '+el.outerHTML.slice(0,140));
+    if(visibleToast)assert(b.bottom<=rect(visibleToast).top,'toast covers '+el.outerHTML.slice(0,140));
+  }
+  for(const el of [doc,app,grid,...grid.querySelectorAll('section,.ag,.home-shortcut-grid,.app-tile')].filter(visible)){
+    assert(el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth,el.className+' overflow '+metrics(el)+' '+cards.map(c=>c.className+':'+Math.round(rect(c).height)));
+  }
+  assert(cards.length===(setup?4:8),'visible cards '+cards.map(c=>c.className));
   for(const [i,card] of cards.entries()){
     const bounds=rect(card);
     assert(fits(bounds,rect(grid)),card.className+' clipped');
@@ -32,22 +51,16 @@ LAYOUT = """grid => {
       const b=rect(other);
       assert(bounds.right<=b.left || b.right<=bounds.left || bounds.bottom<=b.top || b.bottom<=bounds.top,'overlapping cards');
     }
-    for(const el of card.querySelectorAll('h2,h3,p,input,button,.app-tile,i,strong,small')){
+    for(const el of card.querySelectorAll('h2,h3,p,input,button,.app-tile,i,strong,small,.disk-heading')){
       if(!visible(el))continue;
       assert(fits(rect(el),bounds),card.className+' clips '+el.textContent);
-      if(el.matches('button,input')){
-        const b=rect(el);
-        assert(el.contains(root.elementFromPoint(b.x+b.width/2,b.y+b.height/2)), 'covered '+el.outerHTML.slice(0,140));
-      }
+      if(el.matches('h2,h3,.disk-heading,button,input'))checkHit(el);
     }
   }
   const tiles=[...grid.querySelectorAll('.app-tile')].filter(visible);
-  const view={left:0,top:0,right:innerWidth,bottom:innerHeight};
   for(const el of root.querySelectorAll('.top button')){
     if(!visible(el))continue;
-    const b=rect(el);
-    assert(fits(b,view) && el.contains(root.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
-           'clipped or covered toolbar control '+el.textContent);
+    checkHit(el);
   }
   for(const tile of tiles){
     for(const el of tile.querySelectorAll('strong,i,small')){
@@ -61,7 +74,7 @@ LAYOUT = """grid => {
   assert(rect(more).top-rect(links).bottom<16,'floating places expander');
   if(innerWidth===960)assert(first.length===tiles.length,'compact launcher should have one row');
   return {viewport:[innerWidth,innerHeight],page:metrics(doc),surface:metrics(app),grid:metrics(grid),
-          tiles:tiles.length,firstRow:first.length,firstRowBottom:rect(first[0]).bottom};
+          tiles:tiles.length,firstRow:first.length,firstRowBottom:rect(first[0]).bottom,buttons,titles,covered:0};
 }"""
 
 
@@ -73,26 +86,34 @@ def audit(base, output):
                "recent_project_visits","search_projects","asset_search","disk_search","chronology","daily_entries"}
     with overview_fixture(base) as (api, _), sync_playwright() as pw:
         api._window = Mock(native=None)
-        receipts, finished = [], []
+        receipts, finished, refresh_args = [], [], []
         def rpc(name, args):
             assert name in allowed, name
             result = getattr(api, name)(*args)
             if name == "refresh":
                 receipts.append(result)
-            if name == "job" and result["status"] == "done":
+                refresh_args.append(args)
+            if name == "job" and result["status"] in ("done","error"):
                 finished.append(result)
             return result
 
         browser = pw.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
         print("Microsoft Edge", browser.version, flush=True)
         page = browser.new_page(viewport={"width":1104, "height":661}, device_scale_factor=1)
+        page.clock.install()
         errors = []
         page.on("pageerror", lambda error:errors.append(str(error)))
         page.set_default_timeout(10000)
         html = base / "index.html"
         html.write_text(api.page_html(organizer=True), encoding="utf8")
         page.expose_function("bridge", rpc)
-        page.add_init_script("window.pywebview={api:new Proxy({}, {get:(_,name)=>(...args)=>bridge(name,args)})}")
+        page.add_init_script("""window.holdNext=new Set(); window.releaseReply={};
+          window.pywebview={api:new Proxy({}, {get:(_,name)=>async(...args)=>{
+            const hold=holdNext.delete(name);
+            const result=await bridge(name,args);
+            if(hold)await new Promise(resolve=>releaseReply[name]=resolve);
+            return result;
+          }})}""")
         page.goto(html.as_uri())
         page.evaluate("""() => {
             window.redNotices=[];
@@ -108,7 +129,7 @@ def audit(base, output):
             assert len(receipts) == len(finished) == n, (receipts, finished)
             start, end = receipts[-1], finished[-1]
             assert start["status"]=="running" and start["id"]==end["id"]==n
-            assert start["message"] and end["message"] and end["appsReady"]
+            assert end["status"] == "done" and start["message"] and end["message"] and end["appsReady"]
 
         page.locator(".org-main .stage").wait_for()
         done(1)
@@ -117,7 +138,7 @@ def audit(base, output):
         overview.click()
         greeting = page.get_by_text("已发现 134 个应用", exact=True)
         greeting.wait_for()
-        grid = page.locator("[data-home]")
+        grid = page.locator(".bento-overview")
         assert api.page({"kind":"文件"}, 0)["count"] == 0
         refresh = page.locator('.top [data-action="refresh"]')
         for n in (2,3):
@@ -149,7 +170,7 @@ def audit(base, output):
             page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
             result = grid.evaluate(LAYOUT)
             print(json.dumps(result), flush=True)
-            if w!=1280:
+            if w==1120:
                 path = output / f"overview-{w}x{h}.png"
                 png = page.screenshot(path=path)
                 assert struct.unpack(">II", png[16:24]) == (w,h)
@@ -157,42 +178,131 @@ def audit(base, output):
         page.wait_for_function("()=>window.themeHost.core.state.view.kind==='应用' && window.themeHost.core.state.result.count===134")
         page.locator("[data-organizer-entry]").click()
         overview.click()
+        toast = page.locator("#notice.error")
+        summaries = "window.themeHost.core.state.data"
+
+        def measure(scenario, width, height):
+            page.set_viewport_size({"width":width, "height":height})
+            page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+            result = grid.evaluate(LAYOUT)
+            print(scenario, json.dumps(result), flush=True)
+            return result["grid"][:2]
+
+        def click_failure(action, expected_id, message="导出失败（8）"):
+            toast.wait_for(state="hidden")
+            count = page.evaluate("redNotices.length")
+            action()
+            toast.wait_for()
+            failure = api.job()
+            assert failure["status"] == "error" and failure["id"] == expected_id, failure
+            assert message in failure["message"] == toast.inner_text()
+            assert page.evaluate("redNotices")[count:] == [failure["message"]]
+            assert failure["message"] not in grid.inner_text() and error.is_hidden()
+            assert toast.bounding_box()["y"] >= grid.evaluate("g=>g.getBoundingClientRect().bottom")
+
+        def expire_toast():
+            page.clock.fast_forward(7100)
+            toast.wait_for(state="hidden")
+
         exe = make_es(base)
+        export_error = exe.with_name("export-error")
+        export_error.touch()
         api._window.create_file_dialog.return_value = [str(exe)]
+        before = measure("no snapshot before toast", 1104, 661)
         connect.click()
         picker.click()
         page.get_by_text(str(exe), exact=True).wait_for()
+        click_failure(save.click, 5)
+        assert measure("no snapshot with toast", 1104, 661) == before
+        png = page.screenshot(path=output/"overview-1104x661-error.png")
+        assert struct.unpack(">II", png[16:24]) == (1104,661) and toast.is_visible()
+        places = grid.locator("[data-expand-places]")
+        places.click()
+        assert places.get_attribute("aria-expanded") == "true" and toast.is_visible()
+        places.click()
+        assert places.get_attribute("aria-expanded") == "false"
+        expire_toast()
+        before = measure("no snapshot before toast", 1120, 700)
+        click_failure(refresh.click, 6)
+        assert measure("no snapshot with toast", 1120, 700) == before
+        expire_toast()
+        export_error.unlink()
+
+        # Hold an already-read default summary and the reply to a committed save.
+        # Deliver the timer RPC between that commit and the UI receiving its receipt.
+        connect.click()
+        page.locator("#source").select_option(PORTABLE_INSTANCE)
+        page.evaluate("""()=>{holdNext.add('summary'); window.oldSummary=loadSummary();
+            holdNext.add('configure_index_source');}""")
+        page.wait_for_function("()=>!!releaseReply.summary")
         save.click()
-        page.wait_for_function("()=>window.themeHost.core.state.data.everythingConnected")
-        done(5)
-        assert api.page({"kind":"文件", "text":"快照示例"},0)["count"]==1
-        exe.with_name("offline").touch()
+        page.wait_for_function("()=>!!releaseReply.configure_index_source")
+        assert read_source_options(api._source.data) == {"instance":PORTABLE_INSTANCE,"es":str(exe)}
+        assert page.evaluate("state.source") == ""
+        with patch("desktop.save_source_options", side_effect=AssertionError("refresh wrote source settings")):
+            page.clock.fast_forward(3_600_001)
+            page.wait_for_function("()=>state.activeJob===7")
+            assert refresh_args[-1][:3] == ["",False,True] and receipts[-1]["source"] == PORTABLE_INSTANCE
+            page.wait_for_function("()=>state.data.ready && state.source==='FileCatalog'")
+            done(7)
+            assert exe.with_name("exports.txt").read_text().splitlines() == [PORTABLE_INSTANCE]
+            page.evaluate("()=>releaseReply.configure_index_source()")
+            page.locator("#settings").wait_for(state="hidden")
+            page.wait_for_function("()=>state.activeJob===8")
+            done(8)
+        page.evaluate("async()=>{releaseReply.summary(); await oldSummary;}")
+        assert page.evaluate("[state.source,state.data.source,state.data.indexTool]") == [PORTABLE_INSTANCE,PORTABLE_INSTANCE,str(exe)]
+        assert read_source_options(api._source.data) == {"instance":PORTABLE_INSTANCE,"es":str(exe)}
+        assert exe.with_name("exports.txt").read_text().splitlines() == [PORTABLE_INSTANCE]*2
+        with closing(api._catalog.connect()) as db:
+            assert db.execute("SELECT value FROM meta WHERE key='source'").fetchone()[0] == PORTABLE_INSTANCE
+        assert api.page({"kind":"文件", "text":"快照示例"},0)["count"] == 1
+        snapshot = api.summary()["catalogTime"]
+        assert grid.locator(".home-files").is_visible() and page.evaluate(summaries+".everythingConnected")
+        print("PASS held settings reply, old default timer, delayed summary, disk and actual export FileCatalog")
+        export_error.touch()
+        before = measure("connected before toast", 1120, 700)
+        click_failure(refresh.click, 9)
+        assert not refresh_args[-1][2] and not refresh_args[-1][3]
+        assert measure("connected with toast", 1120, 700) == before
+        assert page.evaluate(summaries+".everythingConnected") and api.summary()["catalogTime"] == snapshot
+        assert api.page({"kind":"文件", "text":"快照示例"},0)["count"] == 1
+        expire_toast()
+        offline = exe.with_name("offline")
+        offline.touch()
         refresh.click()
         page.get_by_text("历史快照", exact=False).first.wait_for()
-        done(6)
+        done(10)
         assert grid.locator(".home-files").is_visible() and grid.locator(".disk").is_visible()
         grid.locator("[data-search]").fill("快照示例")
         page.locator("[data-items] [data-item]").filter(has_text="快照示例").first.wait_for()
-        assert page.evaluate("redNotices")==[] and not errors, errors
+        assert len(page.evaluate("redNotices"))==3 and not errors, errors
         page.locator("[data-organizer-entry]").click()
         overview.click()
-        exe.with_name("offline").unlink()
-        exe.with_name("export-error").touch()
+        before = measure("history before toast", 1280, 800)
+        offline.unlink()
         connect.click()
-        save.click()
-        toast = page.locator("#notice.error")
-        toast.wait_for()
-        failure = api.job()
-        assert failure["status"]=="error" and failure["id"]==7
-        assert page.evaluate("redNotices")==[failure["message"]]
-        assert toast.inner_text()==failure["message"] and error.is_hidden()
-        assert failure["message"] not in grid.inner_text()
-        assert toast.bounding_box()["y"] >= grid.evaluate("g=>g.getBoundingClientRect().bottom")
+        def disconnect_after_verification():
+            page.evaluate("holdNext.add('configure_index_source'); void 0")
+            save.click()
+            page.wait_for_function("()=>!!releaseReply.configure_index_source")
+            offline.touch()
+            page.evaluate("()=>releaseReply.configure_index_source()")
+        page.evaluate("delete releaseReply.configure_index_source")
+        click_failure(disconnect_after_verification, 11, "未连接")
+        assert not page.evaluate(summaries+".everythingConnected")
+        assert measure("history with toast", 1280, 800) == before
+        expire_toast()
+        offline.unlink()
+        connect.click()
+        click_failure(save.click, 12)
+        assert page.evaluate(summaries+".everythingConnected") and api.summary()["catalogTime"] == snapshot
         assert api.page({"kind":"文件", "text":"快照示例"},0)["count"]==1
+        assert len(finished) == len(receipts) == 12 and len(page.evaluate("redNotices")) == 5
         assert not errors, errors
         print("PASS cold organizer, 134 apps, repeat updates, both actions, inline error, cached search, export recovery, four viewports")
         print("Refresh receipts:", json.dumps(list(zip(receipts, finished)), ensure_ascii=False), flush=True)
-        print("Explicit connection failure:", json.dumps(failure, ensure_ascii=False), flush=True)
+        print("PASS five real failed updates and five error notices", flush=True)
         browser.close()
 
 

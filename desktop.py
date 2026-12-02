@@ -25,7 +25,7 @@ from organizer import Organizer
 from organizer_rules import project_roots
 from cleanup_volumes import BROWSER_SETTINGS, browser_program, recycle_usage
 from assets import AssetIndex
-from catalog import APP, PORTABLE_INSTANCE, Everything, EverythingUnavailable, drive_roots, local_date, save_source_options, size_text
+from catalog import APP, PORTABLE_INSTANCE, Everything, EverythingExportError, EverythingUnavailable, drive_roots, local_date, save_source_options, size_text
 from library import (
     APP_GROUPS, EXECUTABLES, FILE_GROUPS, FILE_TYPES, ORDER_BY, SCHEMA_VERSION, VIRTUAL_PREFIX,
     LibraryFilter, desktop_directories, format_extension, local_path, openable_types, search_input, shell_folder, windows_apps,
@@ -176,6 +176,7 @@ class Desktop:
         self._catalog, self._library, self._source = catalog, library, source
         self._picked_index_tool = None
         self._everything_connected = False
+        self._source_revision = 0
         self._window = None
         self._tray = None
         self.start_hotkeys = None
@@ -200,15 +201,19 @@ class Desktop:
     def summary(self, check_connection=False):
         meta, groups, formats = self._library.snapshot()
         if check_connection and meta.get("catalog_time"):
-            source = self._source
+            with self._lock:
+                source = self._source
+                job_id = self._job["id"] if self._job["status"] != "running" else None
             connected = source.probe()
             with self._lock:
-                if source is self._source and self._job["status"] != "running":
+                if source is self._source and self._job["id"] == job_id:
                     self._everything_connected = connected
+        with self._lock:
+            source_info = self._source_info()
         return {
             "ready": meta.get("schema") == SCHEMA_VERSION and meta.get("scope") != "apps",
             "appsReady": meta.get("schema") == SCHEMA_VERSION,
-            "everythingConnected": self._everything_connected,
+            **source_info,
             "groups": [{"kind": kind, "name": category, "count": groups.get((kind, category), 0)}
                        for kind, categories in (("文件", FILE_GROUPS), ("应用", APP_GROUPS))
                        for category in categories],
@@ -216,9 +221,11 @@ class Desktop:
             "roots": meta.get("roots", ""),
             "updated": local_date(meta["time"]) if meta.get("time") else "",
             "catalogTime": meta.get("catalog_time", ""),
-            "source": self._source.instance,
-            "indexTool": str(self._source.es_path or ""),
         }
+
+    def _source_info(self):
+        return {"source": self._source.instance, "indexTool": str(self._source.es_path or ""),
+                "sourceRevision": self._source_revision, "everythingConnected": self._everything_connected}
 
     def _filter(self, values):
         kind = values.get("kind", "")
@@ -1355,7 +1362,7 @@ class Desktop:
             source = self._source
             previous = str(source.es_path or "")
             if instance == source.instance and path == previous and not verify:
-                return
+                return self._source_info()
             if self._job["status"] == "running":
                 raise ValueError("正在读取索引，请在本次更新结束后保存。")
             if instance not in ("", PORTABLE_INSTANCE, source.instance):
@@ -1367,25 +1374,29 @@ class Desktop:
                 candidate.start()
             save_source_options(source.data, instance, path)
             self._source = self._organizer.source = candidate
+            self._source_revision += 1
             self._everything_connected = bool(verify or path)
             self._picked_index_tool = None
+            return self._source_info()
 
     def refresh(self, instance, rebuild_only=False, automatic=False, explicit_connection=False):
-        instance = str(instance)
         with self._lock:
             if self._job["status"] == "running":
                 return dict(self._job)
+            # Older UI clients can send the instance they saw before a settings save.
+            source = self._source
             self._job = {"status": "running", "message": "正在读取本机目录…",
-                         "id": self._job["id"] + 1, "automatic": bool(automatic)}
+                         "id": self._job["id"] + 1, "automatic": bool(automatic),
+                         "source": source.instance, "sourceRevision": self._source_revision}
             result = dict(self._job)
-        threading.Thread(target=self._refresh, args=(instance, bool(rebuild_only), bool(explicit_connection)), daemon=True).start()
+        threading.Thread(target=self._refresh, args=(source, bool(rebuild_only), bool(explicit_connection)), daemon=True).start()
         return result
 
     def _progress(self, message):
         with self._lock:
             self._job["message"] = message
 
-    def _refresh(self, instance, rebuild_only, explicit_connection=False):
+    def _refresh(self, source, rebuild_only, explicit_connection=False):
         try:
             with closing(self._catalog.connect()) as db:
                 has_snapshot = db.execute("SELECT 1 FROM meta WHERE key='time'").fetchone()
@@ -1396,20 +1407,20 @@ class Desktop:
                     self._library.rebuild(self._progress, apps_only=True)
                 with self._lock:
                     self._job["appsReady"] = True
-            source = Everything(self._source.data, instance, self._source.es_path)
             exported = False
             if not rebuild_only or not has_snapshot:
                 try:
                     if not source.has_tool():
-                        raise EverythingUnavailable("请选择本机的 es.exe 文件。")
+                        raise EverythingUnavailable("找不到索引工具 es.exe。请在索引设置中选择 es.exe。")
                     self._catalog.refresh(source, self._progress)
                 except EverythingUnavailable:
                     self._everything_connected = False
                     if explicit_connection:
                         raise
+                except EverythingExportError:
+                    self._everything_connected = source.probe()
+                    raise
                 else:
-                    save_source_options(source.data, instance)
-                    self._source = self._organizer.source = source
                     self._everything_connected = exported = True
             else:
                 self._everything_connected = source.probe()

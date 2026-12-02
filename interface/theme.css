@@ -260,10 +260,16 @@ select option { color: var(--text); background: #262538; }
 .context-menu button { display: flex; align-items: center; gap: 7px; padding: 7px; border: none; border-radius: 5px; width: 100%; background: transparent; font-size: 12px; }
 .context-menu button:hover, .context-menu button:focus-visible { background: #423451; }
 .context-menu svg { width: 14px; height: 14px; color: #cab3f4; }
-body:has(>#notice:not([hidden])) { display:grid; grid-template-rows:minmax(0,1fr) auto; }
-body:has(>#notice:not([hidden])) > :is(.shell,#alternate-theme) { grid-area:1/1; min-height:0; }
+body:has(>#notice:not([hidden])), body:has(>#alternate-theme[data-overview]:not([data-settings-page])) {
+  display:grid; grid-template-rows:minmax(0,1fr) auto;
+}
+body:has(>#alternate-theme[data-overview]:not([data-settings-page])) { grid-template-rows:minmax(0,1fr) 36px; }
+body:has(>#alternate-theme[data-overview]:not([data-settings-page])) > .notice {
+  max-height:calc(100% - 4px); overflow-y:auto;
+}
+body > :is(.shell,#alternate-theme) { grid-area:1/1; min-height:0; }
 .notice {
-  grid-area:2/1; justify-self:end; margin:0 8px 5px; max-width:min(560px,95vw);
+  grid-area:2/1; place-self:center end; margin:0 8px 4px; max-width:min(90vw,1000px);
   padding:6px 12px; border: 1px solid #544467; border-radius: 8px; background: #30263f;
   box-shadow: 0 4px 17px #08081090; color: #e9deff; overflow-wrap: anywhere; font-size: 12px;
 }
@@ -387,6 +393,7 @@ body :is(.dialog,.context-menu,.notice) {
 .context-menu svg { color: var(--panel-text); }
 :is(.dialog,.context-menu,[slot="bento-cleanup"]) :focus-visible { outline: 2px solid var(--panel-text); outline-offset: 1px; }
 body .notice.error { border-color: #d24a55; }
+body[data-theme="bento"] .notice.error { color:#94232d; }
 body { --motion-time: 165ms; --motion-offset: 0 5px; --motion-hover: 0 -1px; --motion-press: .98; --motion-ease: ease-out; }
 body[data-theme="spotlight"] { --motion-time: 130ms; --motion-offset: -5px 0; --motion-hover: 1px 0; }
 body[data-theme="timeline"] { --motion-time: 210ms; --motion-offset: 0 8px; --motion-hover: 0 -2px; }

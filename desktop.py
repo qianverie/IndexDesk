@@ -1021,6 +1021,26 @@ class Desktop:
     def organizer_scan(self, duplicates=False):
         return self._organizer.scan(duplicates is True)
 
+    def organizer_workspace(self, source="desktop", days=0, recycle_installers=False):
+        with self._organizer.lock:
+            snap = self._organizer.scan(source_name=source, days=days, recycle_installers=recycle_installers is True)
+            groups = [{**group, "items":self._organizer.detail(group["id"])} for group in snap["proposals"]]
+            return {**snap, "proposals":groups}
+
+    def organizer_execute(self, selection):
+        return self._organizer_index(self._organizer.apply_selection(selection))
+
+    def organizer_open_destination(self, group=None):
+        with self._organizer.lock:
+            value = self._organizer.proposals[group]["dest"] if group else self._organizer.config()["archive"]
+            folder = Path(value)
+            from organizer_fs import safe_directory
+            safe_directory(folder)
+            require_path(folder, file=False)
+            if not folder.is_dir():
+                raise ValueError("首次整理时会创建此文件夹")
+            os.startfile(folder)
+
     def organizer_detail(self, group):
         return self._organizer.detail(group)
 
@@ -1042,8 +1062,15 @@ class Desktop:
         return found[0] if found else None
 
     def organizer_thumbnail(self, group, item):
-        path = self._organizer.thumbnail_path(group, item)
-        return preview_for(str(path),"文件",path.stat().st_mtime_ns) if path else None
+        from organizer_win32 import locked_directories as reserve_directories
+        with self._organizer.lock:
+            path = self._organizer.thumbnail_path(group, item)
+            if not path or format_extension(str(path)) not in RASTER:
+                return None
+            with reserve_directories(path.parent), metadata_handle(path, reserve_name=True, add_member=1):
+                if self._organizer.thumbnail_path(group, item) == path:
+                    return png_artwork(project_image_bytes(str(path), 400, path.stat().st_mtime_ns))
+        return None
 
     def project_status(self):
         with self._lock:
@@ -1412,8 +1439,7 @@ class Desktop:
         else:
             update()
 
-    def run(self, start_hook=None, background=False, launcher=False, organizer=False):
-        import webview
+    def page_html(self, launcher=False, organizer=False):
         html = (SCREEN / "index.html").read_text(encoding="utf-8")
         css = (SCREEN / "theme.css").read_text(encoding="utf-8")
         script = "const initialLauncherRequest = " + json.dumps(launcher) + ";\n"
@@ -1440,13 +1466,19 @@ class Desktop:
                 script += "\n" + module.read_text(encoding="utf-8")
         html = html.replace("INITIAL_THEME", self._appearance)
         html = html.replace("/* SCREEN_CSS */", css).replace("/* SCREEN_SCRIPT */", script)
+        return html
+
+    def run(self, start_hook=None, background=False, launcher=False, organizer=False):
+        import webview
+        html = self.page_html(launcher, organizer)
         webview.settings.update(ALLOW_FILE_URLS=False, SHOW_DEFAULT_MENUS=False,
                                 OPEN_DEVTOOLS_IN_DEBUG=False)
         self._window = webview.create_window(WINDOW_TITLE, html=html,
-                                             width=1336, height=860, min_size=(840, 600),
+                                             width=1120, height=700, min_size=(960, 600),
                                              background_color=THEMES[self._appearance][1], text_select=True,
                                              frameless=True, easy_drag=False,
                                              hidden=background, focus=not background)
+        self._window.expose(self.organizer_workspace,self.organizer_execute,self.organizer_open_destination)
         self._window.expose(self.organizer_scan,self.organizer_detail,self.organizer_apply,self.organizer_undo,
                             self.organizer_dismiss,self.organizer_config,self.organizer_choose_folder,self.organizer_thumbnail)
         self._window.expose(self.cleanup_scan,self.cleanup_inspect,self.cleanup_entry,self.cleanup_keep,self.cleanup_copies,self.cleanup_stop_copies,self.cleanup_apply)

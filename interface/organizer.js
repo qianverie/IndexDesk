@@ -1,246 +1,191 @@
-/* The bridge accepts proposal IDs. Paths displayed here never authorize file actions. */
+/* Proposals authorize mutations by ID. All paths in the inspection pane are display values. */
 window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   const host = root.querySelector("[data-organizer]");
-  const panel = document.createElement("dialog");
-  panel.className = "org-drawer";
-  host.append(panel);
-  const life = new AbortController();
-  const api = () => c.api();
-  let snapshot, active = false, busy = false, deep = false, pendingScan = false;
-  let returnFocus, panelVersion = 0, notice = "", thumbs;
-  const sizes = n => {
-    if (n < 1024) return n+" B";
-    const u = ["KiB","MiB","GiB","TiB"];
-    let i = 0, value = n/1024;
-    while (value >= 1024 && i<u.length-1) {value/=1024; i++;}
-    return value.toLocaleString("zh-CN",{maximumFractionDigits:1})+" "+u[i];
-  };
-  const labels = {asset:"工程素材",link:"项目归属",installer:"旧安装包",duplicate:"相同副本",version:"相似版本",archive:"按月归档"};
-  const verbs = {asset:"归位所选素材",link:"确认关联",installer:"移入回收站",duplicate:"移入回收站",version:"归档所选版本",archive:"归档所选文件"};
-  function node(tag, cls, text) {
-    const el = document.createElement(tag);
-    if(cls) el.className=cls;
-    if(text!==undefined) el.textContent=text;
-    return el;
+  const nav = document.createElement("div");
+  nav.className = "desk-nav";
+  root.querySelector(".top").prepend(nav);
+  const life = new AbortController(), api = () => c.api(), esc = c.safe;
+  const sources = {desktop:"桌面", downloads:"下载", custom:"自定义目录"};
+  const symbols = {项目:"folder",截图:"grid",图片:"image",文档:"files",压缩包:"folder",安装包:"apps",音视频:"music",其他:"files"};
+  const tones = {项目:"mint",截图:"lemon",图片:"sky",文档:"lavender",压缩包:"peach",安装包:"coral",音视频:"mint"};
+  let source="desktop", days=0, recycle=false, snap, route="", history=false, busy=false, visible=false, message="";
+  const excluded=new Set();
+  let observer, completed;
+  const size = n => n<1024 ? n+" B" : n<1048576 ? (n/1024).toFixed(1)+" KB" : (n/1048576).toFixed(1)+" MB";
+  const btn = (action,label,cls="tiny-btn",extra="") => `<button type="button" class="${cls}" data-do="${action}" ${extra}>${label}</button>`;
+  const swatch = g => `<span class="swatch-icon tone-${tones[g.category]||"peach"}">${c.icon(symbols[g.category])}</span>`;
+  const current = () => snap?.proposals.find(g=>g.route===route);
+  const latest = () => snap?.history.find(b=>b.undoable);
+  function navigation(){
+    const cfg=snap?.config||{};
+    nav.innerHTML=`<b><i>${c.icon("grid")}</i>IndexDesk</b>${Object.entries(sources).map(([k,v])=>btn(k,v,"",`aria-pressed="${source===k}"`)).join("")}
+      <select aria-label="整理范围" data-option="days"><option value="0">全部文件</option><option value="7">7天未动</option></select>
+      ${btn("archive","归档根目录","","title=\""+esc(cfg.archive)+"\"")}
+      <select aria-label="归档层级" data-option="layout"><option value="flat">扁平分类</option><option value="month">分类 + 年月</option></select>
+      ${btn("history",history?"返回整理台":"撤销记录","push")}${btn("overview","文件库概览","")}`;
+    nav.querySelector("[data-option=days]").value=days;
+    nav.querySelector("[data-option=layout]").value=cfg.layout||"flat";
   }
-  function button(label, fn, cls="btn") {
-    const el=node("button",cls,label); el.type="button";
-    el.onclick=()=>Promise.resolve().then(fn).catch(report);
-    return el;
+  function groupRow(g){
+    return `<div class="cat-row ${g.route===route?"selected":""}"><input type="checkbox" data-group="${g.id}" aria-label="勾选整组 ${esc(g.title)}">
+      <button class="cat-row-left" data-do="group" data-id="${g.id}">${swatch(g)}<span class="cat-row-info"><span class="cat-row-name">${esc(g.title)}</span><span class="cat-row-dest">${esc(g.route)}</span></span></button>
+      <span class="cat-row-right"><b class="cat-row-count">${g.count} 项</b><small class="cat-row-size">${size(g.bytes)}</small></span></div>`;
   }
-  function report(e) {
-    const msg=String(e?.message||e);
-    notice=msg;
-    (panel.open ? panel.querySelector(".org-message") : host.querySelector(".org-status")).textContent=msg;
+  function fileRow(f,gallery){
+    const check=`<input type="checkbox" class="${gallery?"gal-check":""}" data-file="${f.id}" aria-label="选择 ${esc(f.name)}" ${excluded.has(f.path)?"":"checked"}>`;
+    if(gallery)return `<label class="gal-card"><span class="gal-thumb" data-thumb="${f.id}"><span>暂无预览</span>${check}</span><span class="gal-meta"><span class="gal-name" title="${esc(f.name)}">${esc(f.name)}</span><span class="gal-size">${size(f.size)}</span></span></label>`;
+    const ext=f.name.includes(".")?f.name.split(".").pop().slice(0,8).toUpperCase():"文件";
+    return `<label class="file-row">${check}<span class="ext-badge">${esc(ext)}</span><span class="file-main"><span class="file-title" title="${esc(f.name)}">${esc(f.name)}</span><span class="file-sub" title="${esc(f.path)}">${esc(f.path)}</span></span><span class="file-size">${size(f.size)}</span></label>`;
   }
-  function close() {
-    if(busy)return;
-    panel.close();
+  function inspection(g){
+    const gallery=["图片","截图"].includes(g.category), bin=g.action==="installer";
+    return `<section class="right-panel"><div class="right-head"><div class="right-head-left">${swatch(g)}<div><div class="right-title">${esc(g.title)}</div><div class="right-sub">${g.count} 个文件 · ${size(g.bytes)}</div></div></div>
+      <div class="right-head-actions">${g.category==="安装包"?btn("recycle",bin?"切换为归档":"切换为回收站"):""}${btn("all","全选")}${btn("invert","反选")}</div></div>
+      <div class="dest-strip"><div><small>目标文件夹</small><div class="dest-code">${bin?"Windows 回收站":esc(g.dest)}</div></div>
+      ${bin?"":`<div class="desk-actions">${btn("destination","改目录")}${btn("open","打开文件夹")}</div>`}</div>
+      <div class="right-body"><div class="${gallery?"gallery-grid":"file-list"}">${g.items.map(f=>fileRow(f,gallery)).join("")}</div></div>
+      <footer class="right-foot"><b>零覆盖 · 重名自动改名</b><span>保护系统与工程黑名单目录</span><span>事务留痕 · 可撤销</span></footer></section>`;
   }
-  panel.addEventListener("cancel",e=>{if(busy)e.preventDefault();});
-  panel.addEventListener("close",()=>{
-    panelVersion++;
-    if(returnFocus?.isConnected) returnFocus.focus();
-    else if(active) host.querySelector("[data-org-scan]")?.focus();
-  });
-  function drawer(title) {
-    if(!panel.open) returnFocus=root.getRootNode().activeElement;
-    const head=node("header"),body=node("div","org-body"),foot=node("footer");
-    const heading=node("h2","",title);heading.id="org-drawer-heading";
-    const x=button("关闭",close);
-    head.append(heading,x);
-    const msg=node("div","org-message");msg.setAttribute("role","status");
-    panel.replaceChildren(head,body,msg,foot);panel.setAttribute("aria-labelledby",heading.id);
-    if(!panel.open)panel.showModal();
-    return {body,foot,ticket:++panelVersion};
-  }
-  function destination(g) {
-    if(g.action==="duplicate")return "保留 "+g.dest;
-    if(g.action==="installer")return "确认后移入 Windows 回收站。可从整理记录撤销本批。";
-    if(g.action==="link")return "关联到 "+g.dest+" · 文件留在原处";
-    return "移至 "+g.dest;
-  }
-  function showBatch(batch) {
-    if(!active)return;
-    const {body,foot}=drawer(batch.title);
-    body.append(node("p","",batch.done+" 项已处理 · "+batch.undone+" 项已撤销"));
-    if(batch.archivedBytes)body.append(node("p","","已归档 "+sizes(batch.archivedBytes)));
-    if(batch.placedBytes)body.append(node("p","","已归位 "+sizes(batch.placedBytes)));
-    if(batch.recycledBytes)body.append(node("p","","移入回收站 "+sizes(batch.recycledBytes)+"，仍占用磁盘空间。"));
-    for(const issue of batch.issues){
-      const box=node("article","org-line");
-      box.append(node("b","",issue.path),node("span","",issue.detail));
-      if(issue.target)box.append(node("small","","归档位置："+issue.target));
-      body.append(box);
+  function sync(){
+    let count=0, bytes=0;
+    for(const g of snap.proposals){
+      const chosen=g.items.filter(f=>!excluded.has(f.path));
+      count+=chosen.length; bytes+=chosen.reduce((n,f)=>n+f.size,0);
+      const box=host.querySelector('[data-group="'+g.id+'"]');
+      if(box){box.checked=chosen.length===g.count;box.indeterminate=chosen.length>0&&!box.checked;}
     }
-    if(batch.undoable)foot.append(button("撤销本批",()=>undo(batch),"btn y"));
-    foot.append(button("完成",close));
+    host.querySelector("[data-count]").textContent=count;
+    host.querySelector(".sum-size").textContent=size(bytes);
+    host.querySelector('[data-do="apply"]').disabled=!count;
   }
-  async function operate(fn) {
-    if(busy)return;
-    busy=true;host.setAttribute("aria-busy","true");
-    for(const b of panel.querySelectorAll("button,input"))b.disabled=true;
-    panel.querySelector(".org-message").textContent="正在处理，请稍候…";
-    try {
-      const batch=await fn();
-      notice=batch.title+" · "+(batch.issues.length?"有 "+batch.issues.length+" 项需要查看":"处理完成");
-      snapshot=null;
-      busy=false;
-      await scan(false);
-      if(active)showBatch(batch);
-    } finally {
-      busy=false;host.removeAttribute("aria-busy");
-      for(const b of panel.querySelectorAll("button,input"))b.disabled=false;
-    }
+  function records(){
+    return `<div class="full-pane"><section class="history-card"><h2>撤销记录</h2>${snap.history.map(b=>`<article class="hist-row"><div><b>${esc(b.title)}</b><div>${new Date(b.created*1000).toLocaleString()} · ${b.count} 项 · 已完成 ${b.done} · 已撤销 ${b.undone}</div>${b.issues.map(i=>`<small>${esc(i.path)} · ${esc(i.detail)}</small>`).join("<br>")}</div>${btn("undo","整批撤销","btn-undo",`data-id="${b.id}" ${b.undoable?"":"disabled"}`)}</article>`).join("")||"<p>暂无整理记录</p>"}</section></div>`;
   }
-  async function undo(batch) {
-    if(!batch||busy)return;
-    const {body,foot}=drawer("撤销「"+batch.title+"」");
-    body.append(node("p","","将尽量恢复原位置。遇到被编辑的文件或同名新文件会跳过，并列出原因。"));
-    foot.append(button("返回",close),button("确认撤销",()=>operate(()=>api().organizer_undo(batch.id)),"btn y"));
+  function empty(){
+    const batch=latest();
+    return `<div class="full-pane"><section class="zen-card"><div class="zen-badge">${snap.notices.length?"…":"✓"}</div><h2>${completed?"整理完成":snap.notices.length?"整理目录暂不可用":sources[source]+"已清爽"}</h2>
+      <p>${completed?"已处理 "+completed.done+" 个文件，事务已保存在本机。":batch?"上次整理已处理 "+batch.done+" 项，事务已保存在本机。":"当前范围没有待整理文件。"}</p><div class="zen-actions">
+      ${btn("last","一键撤销刚才整理","btn-undo",batch?"":"disabled")}${btn("openRoot","打开归档文件夹","btn-undo")}</div>
+      <div class="desk-actions">${btn("refresh",snap.proposedFiles?"继续检查剩余 "+snap.proposedFiles+" 项":"重新扫描")}${btn("projects","项目关键词")}</div></section></div>`;
   }
-  function history() {
-    const {body}=drawer("整理记录");
-    if(!snapshot?.history.length)body.append(node("p","","还没有执行过整理。"));
-    for(const batch of snapshot?.history||[]){
-      const row=node("article","org-line");
-      row.append(node("b","",batch.title),node("small","",new Date(batch.created*1000).toLocaleString()+" · "+batch.count+" 项"),
-                 button(batch.issues.length?"查看待复核项":"查看记录",()=>showBatch(batch)));
-      body.append(row);
-    }
-  }
-  async function review(group) {
-    const {body,foot,ticket}=drawer(group.title);
-    body.append(node("p","org-destination",destination(group)));
-    const items=await api().organizer_detail(group.id);
-    if(!panel.open||ticket!==panelVersion)return;
-    const selected=new Set();
-    const all=node("input");all.type="checkbox";all.setAttribute("aria-label","选择全部文件");
-    const selectLabel=node("label","org-check");selectLabel.append(all,node("b","","选择全部"));
-    const status=node("small");
-    const confirm=button(verbs[group.action],()=>operate(()=>api().organizer_apply(group.id,[...selected])),"btn y");
-    const holders=[];
-    function sync(){
-      all.checked=selected.size===items.length;all.indeterminate=selected.size>0&&!all.checked;
-      confirm.disabled=!selected.size;
-      status.textContent="已选 "+selected.size+" / "+items.length+" 项";
-    }
-    for(const item of items){
-      const row=node("label","org-file"),check=node("input");check.type="checkbox";
-      check.onchange=()=>{if(check.checked)selected.add(item.id);else selected.delete(item.id);sync();};
-      const details=node("span");details.append(node("b","",item.name),node("small","",item.path),node("small","",item.reason));
-      row.append(check,details,node("small","",sizes(item.size)));holders.push([check,item.id]);body.append(row);
-    }
-    all.onchange=()=>{selected.clear();for(const [check,id] of holders){check.checked=all.checked;if(all.checked)selected.add(id);}sync();};
-    body.insertBefore(selectLabel,body.children[1]||null);foot.append(status,confirm);sync();
-  }
-  async function rules() {
-    const cfg=await api().organizer_config();
-    const {body,foot}=drawer("整理规则");
-    const draft=structuredClone(cfg);
-    const form=node("div","org-form");body.append(form);
-    function textField(label,value,multi=false) {
-      const lab=node("label");lab.append(node("b","",label));
-      const input=node(multi?"textarea":"input");input.value=value;lab.append(input);form.append(lab);return input;
-    }
-    const inboxes=textField("收件箱（每行一个目录，只扫描第一层）",cfg.inboxes.join("\n"),true);
-    form.append(button("添加收件箱…",async()=>{const p=await api().organizer_choose_folder();if(p)inboxes.value=[...new Set([...inboxes.value.split("\n").filter(Boolean),p])].join("\n");}));
-    const archive=textField("归档根目录",cfg.archive);
-    form.append(button("选择归档位置…",async()=>{const p=await api().organizer_choose_folder();if(p)archive.value=p;}));
-    const days=textField("文件至少保留多少天再建议归档",cfg.days);days.type="number";days.min="0";days.max="3650";
-    const installerDays=textField("安装包至少保留多少天再建议回收",cfg.installerDays);installerDays.type="number";installerDays.min="0";installerDays.max="3650";
-    const installers=textField("安装包后缀（空格分隔）",cfg.installerExtensions.join(" "));
-    const assetDirectory=textField("工程素材子目录名",cfg.assetDirectory);
-    const skip=textField("保留原位的目录或文件（每行一项）",cfg.exclude.join("\n"),true);
-    const ext=textField("跳过的后缀（空格分隔）",cfg.excludeExtensions.join(" "));
-    const map=textField("自定义分类目录（每行一项，如 图片=照片）",
-      Object.entries(cfg.mapping).map(([k,v])=>k+"="+v).join("\n"),true);
-    const lines=s=>s.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
-    foot.append(button("取消",close),button("保存规则",async()=>{
-      draft.inboxes=lines(inboxes.value);draft.archive=archive.value.trim();draft.days=Number(days.value);
-      draft.installerDays=Number(installerDays.value);draft.installerExtensions=installers.value.split(/[\s,，]+/).filter(Boolean);
-      draft.assetDirectory=assetDirectory.value.trim();
-      draft.exclude=lines(skip.value);draft.excludeExtensions=ext.value.split(/[\s,，]+/).filter(Boolean);
-      draft.mapping={};
-      for(const line of lines(map.value)){const at=line.indexOf("=");if(at<=0)throw Error("分类映射格式应为 图片=照片");draft.mapping[line.slice(0,at).trim()]=line.slice(at+1).trim();}
-      await api().organizer_config(draft);close();notice="整理规则已保存";await scan();
-    },"btn y"));
-  }
-  function gallery(group) {
-    const card=node("article","org-card"),heading=node("h3","",group.title);
-    const top=node("header");top.append(node("small","org-tag",labels[group.action]),node("small","",group.count+" 项 · "+sizes(group.bytes)));
-    const pictures=node("div","org-previews");
-    for(const p of group.preview){
-      const tile=node("span","org-preview");tile.title=p.name;
-      const art=node("i","",p.name.includes(".")?p.name.split(".").at(-1).slice(0,6).toUpperCase():"文件");
-      tile.append(art,node("small","",p.name));
-      tile.dataset.group=group.id;tile.dataset.itemId=p.id;pictures.append(tile);thumbs.observe(tile);
-    }
-    const path=node("div","org-path");path.append(node("small","",group.source),node("strong","",destination(group)));
-    const actions=node("footer");actions.append(button("查看并选择",()=>review(group),"btn y"),
-      button("暂不处理",async()=>{await api().organizer_dismiss(group.id);notice="已暂缓，可从整理规则旁恢复";await scan();},"btn"));
-    card.append(top,heading,pictures,path,actions);
-    return card;
-  }
-  const screen=node("div","org-screen");
-  screen.innerHTML='<header class="org-heading"><div><small>收件箱</small><h1>文件整理台</h1><p class="org-status" role="status"></p></div><div class="org-tools"></div></header><div class="org-actions"></div><section class="org-proposals" aria-label="待确认提案"></section><section class="org-projects"><h2>近 14 天活跃项目</h2><div></div></section>';
-  host.prepend(screen);
-  const tools=screen.querySelector(".org-tools"),actions=screen.querySelector(".org-actions");
-  const refresh=button("扫描收件箱",()=>scan(),"btn y");refresh.dataset.orgScan="";
-  tools.append(refresh,button("核对重复文件",()=>{deep=true;return scan();}),button("整理规则",rules));
-  const undoButton=button("撤销上次整理",()=>undo(snapshot?.history.find(b=>b.undoable)));
-  const resume=button("恢复暂缓提案",async()=>{await api().organizer_dismiss(null);await scan();});
-  actions.append(undoButton,button("整理记录",history),resume,button("文件库概览",openOverview));
   function paint(){
-    if(!snapshot||!active)return;
-    const s=snapshot;
-    const uniqueFiles = s.proposedFiles;
-    const waiting = s.config.installerDays === s.config.days
-      ? s.waiting+" 个仍在 "+s.config.days+" 天等待期"
-      : s.waiting+" 个仍在等待期（安装包 "+s.config.installerDays+" 天，归档 "+s.config.days+" 天）";
-    screen.querySelector(".org-status").textContent=[notice,s.proposals.length+" 组提案 · "+uniqueFiles+" 个文件",
-      s.duplicateBytes?"经校验的副本 "+sizes(s.duplicateBytes)+"（进入回收站后仍占空间）":"",
-      s.protected?s.protected+" 个受保护，保留原位":"",s.waiting?waiting:"",
-      s.sources.join(" / "),...s.notices].filter(Boolean).join("　·　");
-    undoButton.disabled=!s.history.some(b=>b.undoable);resume.hidden=!s.skipped;
-    thumbs?.disconnect();
-    thumbs=new IntersectionObserver(entries=>{
+    observer?.disconnect();
+    navigation();
+    if(!snap){host.innerHTML='<p class="notice">'+esc(message||"正在读取本地目录…")+"</p>";return;}
+    const g=current()||snap.proposals[0];
+    if(g)route=g.route;
+    const notes=[message,...snap.notices].filter(Boolean);
+    host.innerHTML=(notes.length?`<div class="notice" role="status">${esc(notes.join(" · "))}</div>`:"")+
+      (history?records():completed||!g?empty():`<div class="stage"><aside class="left-col"><section class="summary-card"><div class="sum-top"><div class="sum-big"><b data-count></b><span>个文件已选</span></div><span class="sum-size"></span></div>
+      ${btn("apply","一键整理选中","btn-primary")}</section><section class="cat-stack-card"><div class="stack-label"><span>分类与项目 · ${snap.proposals.length}</span><div class="desk-actions">${btn("projects","项目关键词")}${btn("refresh","扫描")}</div></div>
+      ${snap.proposals.map(groupRow).join("")}</section></aside>${inspection(g)}</div>`);
+    if(!g||history||completed)return;
+    sync();
+    observer=new IntersectionObserver(entries=>{
       for(const e of entries)if(e.isIntersecting){
-        const tile=e.target;thumbs.unobserve(tile);
-        api().organizer_thumbnail(tile.dataset.group,tile.dataset.itemId).then(pic=>{
-          if(!pic?.src||!tile.isConnected)return;
-          const image=new Image();image.alt="";image.src=pic.src;tile.firstElementChild.replaceChildren(image);
+        const tile=e.target;observer.unobserve(tile);
+        api().organizer_thumbnail(g.id,tile.dataset.thumb).then(pic=>{
+          if(tile.isConnected&&pic?.src){const img=new Image();img.alt="";img.src=pic.src;tile.prepend(img);tile.querySelector("span").hidden=true;}
         }).catch(()=>{});
       }
-    },{root:screen});
-    const list=screen.querySelector(".org-proposals");list.replaceChildren(...s.proposals.map(gallery));
-    if(!s.proposals.length)list.append(node("p","org-empty","当前没有待确认提案。可调整收件箱和等待天数，或核对内容相同的副本。"));
-    const projects=screen.querySelector(".org-projects>div");
-    projects.replaceChildren(...s.projects.map(p=>{const b=button(p.title,()=>openProject(p),"org-project");b.title=p.anchor;return b;}));
-    if(!s.projects.length)projects.append(node("p","","最近两周暂无已识别的活跃工程。"));
+    },{root:host.querySelector(".right-body")});
+    host.querySelectorAll("[data-thumb]").forEach(el=>observer.observe(el));
   }
-  async function scan(explicit=true){
-    if(pendingScan)await pendingScan;
-    if(explicit)notice="";
-    refresh.disabled=true;screen.querySelector(".org-status").textContent=deep?"正在读取候选副本并核对完整内容…":"正在读取收件箱和项目关联…";
-    pendingScan=(async()=>{try{snapshot=await api().organizer_scan(deep);paint();}
-      catch(e){if(active)report(e);}finally{refresh.disabled=false;pendingScan=false;}})();
-    return pendingScan;
+  async function scan(){
+    snap=await api().organizer_workspace(source,days,recycle);
+    paint();
   }
-  document.addEventListener("keydown",ev=>{
-    if(!active||panel.open||busy||ev.repeat||ev.isComposing||ev.shiftKey||ev.altKey||!ev.ctrlKey||ev.key.toLowerCase()!=="z")return;
-    if(ev.composedPath().some(el=>el.matches?.("input,textarea,[contenteditable=true]")))return;
-    const batch=snapshot?.history.find(b=>b.undoable);
-    if(batch){ev.preventDefault();ev.stopImmediatePropagation();undo(batch).catch(report);}
-  },{capture:true,signal:life.signal});
-  return {
-    busy:()=>busy,
-    show(visible){
-      if(active===visible)return;
-      active=visible;host.hidden=!visible;
-      if(visible){if(snapshot)paint();else scan(false);}
-      else if(panel.open&&!busy)panel.close();
-    },
-    dispose(){active=false;life.abort();thumbs?.disconnect();if(panel.open)panel.close();}
+  async function save(values){
+    await api().organizer_config({...snap.config,...values});
+    await scan();
+  }
+  function editProjects(){
+    const dialog=document.createElement("dialog");
+    dialog.innerHTML='<h2>项目关键词</h2><label>每行一个项目，格式为「项目名：关键词，关键词」<textarea rows="7"></textarea></label><div class="desk-actions">'+btn("saveProjects","保存","btn-undo")+btn("cancel","取消")+'</div>';
+    host.append(dialog);
+    dialog.querySelector("textarea").value=Object.entries(snap.config.projectKeywords).map(([k,v])=>k+"："+v.join("，")).join("\n");
+    dialog.onclose=()=>dialog.remove();
+    dialog.showModal();
+  }
+  async function act(action, el){
+    const g=current(), cfg=snap?.config;
+    if(!["last","openRoot","history","overview"].includes(action))completed=null;
+    if(action==="overview"){openOverview();return;}
+    if(action==="history"){history=!history;paint();return;}
+    if(action==="group"){route=snap.proposals.find(v=>v.id===el.dataset.id).route;paint();return;}
+    if(action==="projects"){editProjects();return;}
+    if(action==="cancel"){el.closest("dialog").close();return;}
+    if(action==="saveProjects"){
+      const projectKeywords=Object.create(null);
+      for(const line of host.querySelector("textarea").value.split(/\r?\n/).filter(v=>v.trim())){
+        const [name,...rest]=line.split(/[：:]/);
+        projectKeywords[name.trim()]=rest.join(" ").split(/[,，]/).map(v=>v.trim()).filter(Boolean);
+      }
+      await save({projectKeywords});return;
+    }
+    if(action==="open"||action==="openRoot"){await api().organizer_open_destination(action==="open"?g.id:null);return;}
+    if(action==="archive"||action==="destination"||action==="custom"){
+      const path=await api().organizer_choose_folder();
+      if(!path)return;
+      if(action==="custom"){await api().organizer_config({...cfg,customInbox:path});source="custom";history=false;recycle=false;await scan();}
+      else await save(action==="archive"?{archive:path}:{destinations:{...cfg.destinations,[g.defaultDest]:path}});
+      return;
+    }
+    if(action in sources){source=action;history=false;recycle=false;}
+    if(action==="days")days=Number(el.value);
+    if(action==="layout"){await save({layout:el.value});return;}
+    if(action==="recycle")recycle=!recycle;
+    if(action==="all"||action==="invert"){
+      for(const f of g.items){if(action==="all"||excluded.has(f.path))excluded.delete(f.path);else excluded.add(f.path);}
+      paint();return;
+    }
+    if(action==="apply"){
+      const groups=snap.proposals.map(v=>[v.id,v.items.filter(f=>!excluded.has(f.path)).map(f=>f.id)]).filter(([,ids])=>ids.length);
+      const result=await api().organizer_execute(Object.fromEntries(groups));
+      if(result.issues.length){history=true;message="部分文件需要复核";}
+      else completed=result;
+    }
+    if(action==="last"||action==="undo"){
+      const batch=action==="last"?latest():snap.history.find(b=>b.id===el.dataset.id);
+      if(!batch)return;
+      const result=await api().organizer_undo(batch.id);
+      completed=null;
+      if(result.issues.length){history=true;message="请查看撤销记录";}
+    }
+    await scan();
+  }
+  async function run(fn){
+    if(busy)return;
+    busy=true;host.inert=nav.inert=true;message="";
+    try{await fn();}catch(e){message=String(e?.message||e);paint();}
+    finally{busy=false;host.inert=nav.inert=false;}
+  }
+  function clicks(e){
+    const el=e.target.closest("[data-do]");
+    if(el)run(()=>act(el.dataset.do,el));
+  }
+  nav.onclick=host.onclick=clicks;
+  nav.onchange=e=>run(()=>act(e.target.dataset.option,e.target));
+  host.onchange=e=>{
+    const box=e.target;
+    if(box.dataset.group){
+      const g=snap.proposals.find(v=>v.id===box.dataset.group);
+      for(const f of g.items){if(box.checked)excluded.delete(f.path);else excluded.add(f.path);}
+      paint();
+    }else if(box.dataset.file){
+      const f=current().items.find(v=>v.id===box.dataset.file);
+      if(box.checked)excluded.delete(f.path);else excluded.add(f.path);
+      sync();
+    }
   };
+  document.addEventListener("keydown",e=>{
+    if(visible&&e.ctrlKey&&e.key.toLowerCase()==="z"&&!host.querySelector("dialog[open]")&&latest()){
+      e.preventDefault();run(()=>act("last"));
+    }
+  },{signal:life.signal});
+  return {busy:()=>busy,show(on){
+    if(visible===on)return;
+    visible=on;host.hidden=!on;
+    if(on){paint();run(scan);}
+  },dispose(){life.abort();observer?.disconnect();nav.remove();}};
 };

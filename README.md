@@ -1,6 +1,6 @@
 # IndexDesk
 
-IndexDesk 是基于 Everything 的 Windows 桌面文件库。它在本机索引上提供文件搜索、缩略图、快捷方式分类和六套可切换的浏览视图。
+IndexDesk 是 Windows 本地文件整理台。启动后可立即整理桌面、下载或指定目录；文件库概览另提供 Everything 索引浏览。它在本机索引上提供文件搜索、缩略图、快捷方式分类和六套可切换的浏览视图。
 
 ## Windows x64 独立版
 

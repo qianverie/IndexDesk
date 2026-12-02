@@ -1,0 +1,228 @@
+"""Audit the shipped page and organizer RPCs with headless Microsoft Edge and an isolated profile."""
+import argparse
+from contextlib import ExitStack
+from pathlib import Path
+import os
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+from PIL import Image, ImageDraw
+from playwright.sync_api import sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from catalog import Catalog, Everything
+from desktop import Desktop
+from library import Library
+
+
+def samples(folder):
+    palettes = [
+        ("落日", "#f1b982", "#fff0c3", "#ab7069", "#483f58"),
+        ("蓝湾", "#b4d4da", "#fff4ca", "#649399", "#315c6d"),
+        ("云岭", "#d8c3d5", "#fff4db", "#9686a5", "#53516d"),
+        ("松间", "#d4d6b7", "#ffeabc", "#849c80", "#405f5b"),
+        ("海岸", "#f6d8b2", "#fff9d8", "#b7a08d", "#756f81"),
+    ]
+    for i, (name, sky, sun, far, near) in enumerate(palettes):
+        image = Image.new("RGB", (640, 400), sky)
+        draw = ImageDraw.Draw(image)
+        x = 430 - i*55
+        draw.ellipse((x, 50, x+84, 134), fill=sun)
+        draw.polygon([(0,215),(110,150+i*8),(220,198),(373,112+i*10),(550,208),(640,178),(640,400),(0,400)],fill=far)
+        draw.polygon([(0,246),(95,218),(289,284),(425,205),(640,260),(640,400),(0,400)],fill=near)
+        image.save(folder / f"截图-{i+1:02d}-{name}.png")
+    (folder/"截图-06-损坏.png").write_bytes(b"invalid png")
+    for name in ("采访提纲.md","选题笔记.txt","素材清单.csv","交付说明.txt","原始素材.zip","工具安装.msi"):
+        (folder/name).write_text(name,encoding="utf8")
+
+
+def audit(base, output):
+    desktop_dir, downloads = base/"Desktop", base/"Downloads"
+    desktop_dir.mkdir()
+    downloads.mkdir()
+    samples(desktop_dir)
+    catalog = Catalog(base/"profile")
+    library = Library(catalog)
+    desktop = Desktop(catalog,library,Everything(catalog.data,"",base/"missing-es.exe"))
+    desktop.organizer_config({**desktop.organizer_config(),"archive":str(base/"归档")})
+    page_html = base/"app.html"
+    page_html.write_text(desktop.page_html(organizer=True),encoding="utf8")
+    rpc_names = {"preferences","summary","page","dashboard","organizer_workspace","organizer_thumbnail",
+                 "organizer_config","organizer_execute","organizer_undo","organizer_open_destination"}
+    picked = []
+    opened = []
+    def rpc(method, args):
+        if method=="organizer_open_destination":
+            with patch("desktop.os.startfile",side_effect=opened.append):
+                return desktop.organizer_open_destination(*args)
+        if method=="organizer_choose_folder": return str(picked.pop(0))
+        if method in rpc_names:
+            return getattr(desktop,method)(*args)
+        if method=="refresh": return {"id":0,"message":""}
+        if method=="job": return {"id":0,"status":"idle"}
+        return []
+    with sync_playwright() as pw:
+        browser=pw.chromium.launch(channel="msedge",headless=True,args=["--headless=new","--disable-gpu"])
+        page=browser.new_page(viewport={"width":1120,"height":700},device_scale_factor=1)
+        page.set_default_timeout(7500)
+        page.expose_function("bridge",rpc)
+        page.add_init_script("window.pywebview={api:new Proxy({}, {get:(_,name)=>(...args)=>bridge(name,args)})}")
+        page.goto(page_html.as_uri())
+        page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
+        page.locator(".gallery-grid").wait_for()
+        assert not (base/"归档").exists()
+        page.locator(".gal-thumb img").nth(4).wait_for()
+        assert page.locator(".gal-thumb img").count()==5
+        def layout():
+            return page.locator(".org-main").evaluate("""host=>{
+              const root=host.parentElement, visible=e=>e.getBoundingClientRect().width>0;
+              const check=(v,msg)=>{if(!v)throw Error(msg)};
+              for(const e of [root,host,...root.querySelectorAll('.top,.desk-nav,.stage,.summary-card,.cat-row,.right-panel,.right-head,.dest-strip,.right-foot,.zen-card,.hist-row')].filter(visible)){
+                const r=e.getBoundingClientRect();
+                check(e.scrollWidth<=e.clientWidth+1 && e.scrollHeight<=e.clientHeight+1,e.className+' overflow '+e.scrollWidth+'/'+e.clientWidth+' '+e.scrollHeight+'/'+e.clientHeight);
+                check(r.x>=-1 && r.right<=innerWidth+1 && r.top>=-1 && r.bottom<=innerHeight+1,e.className+' clipped');
+              }
+              const rect=s=>root.querySelector(s).getBoundingClientRect();
+              for(const el of root.querySelectorAll('.desk-nav button,.desk-nav select,.summary-card button,.right-head button,.dest-strip button,.zen-card button,.hist-row button')){
+                if(!visible(el)||el.disabled)continue;
+                const r=el.getBoundingClientRect(),top=el.getRootNode().elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+                check(el.contains(top),'covered action '+el.textContent);
+              }
+              if(root.querySelector('.stage')){
+                check(rect('.left-col').right<rect('.right-panel').left,'pane overlap');
+                check(rect('.right-body').bottom<=rect('.right-foot').top+1,'footer overlap');
+              }
+              const controls=[...root.querySelectorAll('.desk-nav > *, .top .window-controls')].filter(visible);
+              controls.slice(1).forEach((el,i)=>check(controls[i].getBoundingClientRect().right<=el.getBoundingClientRect().left+1,'toolbar overlap'));
+              for(const el of root.querySelectorAll('.gal-thumb')){const b=el.getBoundingClientRect();check(Math.abs(b.width/b.height-1.6)<.02,'thumbnail aspect')}
+              return [innerWidth,innerHeight];
+            }""")
+        sizes=[(960,600),(1440,900),(1280,800),(1120,700)]
+        def verify_sizes(state):
+            for w,h in sizes:
+                page.set_viewport_size({"width":w,"height":h})
+                assert layout()==[w,h]
+                print(state,w,h,"OK",flush=True)
+        def shot(name):
+            page.screenshot(path=output/(name+"-1120x700.png"))
+        def click(action):
+            page.locator('[data-do="'+action+'"]').first.click()
+        verify_sizes("gallery")
+        shot("01-indexdesk2-gallery")
+        click("downloads")
+        page.locator(".zen-card").wait_for()
+        verify_sizes("empty")
+        click("desktop")
+        page.get_by_role("button",name="文档",exact=False).first.click()
+        page.locator(".file-list").wait_for()
+        verify_sizes("list")
+        shot("02-indexdesk2-list")
+        page.locator(".file-row input").first.uncheck()
+        assert page.locator("[data-count]").inner_text()=="11"
+        click("invert")
+        assert page.locator(".file-row input:checked").count()==1
+        click("all")
+        click("apply")
+        page.locator(".zen-card").wait_for()
+        assert len(list((base/"归档").rglob("*.*")))==12 and not list(desktop_dir.iterdir())
+        verify_sizes("completed")
+        shot("03-indexdesk2-zen")
+        click("openRoot")
+        assert opened==[base/"归档"]
+        click("history")
+        page.locator(".hist-row").wait_for()
+        verify_sizes("history")
+        shot("04-indexdesk2-history")
+        click("undo")
+        page.get_by_text("已撤销 12",exact=False).wait_for()
+        assert len(list(desktop_dir.iterdir()))==12 and not (base/"归档").exists()
+        click("history")
+        page.locator(".cat-stack-card").wait_for()
+        # Exercise all eight groups, then the two-group layout and a real subset move.
+        for name in ("肖像.jpg","录音.wav","样本.xyz","春季交付.txt"):
+            (desktop_dir/name).write_bytes(b"sample")
+        click("projects")
+        page.locator("textarea").fill("春季：交付")
+        click("saveProjects")
+        page.locator(".cat-row").nth(7).wait_for()
+        verify_sizes("eight groups")
+        page.locator("[data-option=days]").select_option("7")
+        page.locator(".zen-card").wait_for()
+        page.locator("[data-option=days]").select_option("0")
+        page.locator(".cat-row").nth(7).wait_for()
+        custom = base/"自定义"
+        custom.mkdir()
+        for name in ("留下.txt","归档.txt","另组.tar"):
+            (custom/name).write_text(name,encoding="utf8")
+        picked.append(custom)
+        click("custom")
+        page.locator(".file-row").nth(1).wait_for()
+        assert page.locator(".cat-row").count()==2
+        verify_sizes("two groups")
+        page.locator("[data-option=layout]").select_option("month")
+        page.locator(".dest-code").filter(has_text="文档").wait_for()
+        picked.append(base/"文件交付")
+        click("destination")
+        page.locator(".dest-code").filter(has_text="文件交付").wait_for()
+        page.get_by_label("选择 留下.txt",exact=True).uncheck()
+        page.get_by_label("勾选整组 压缩包").uncheck()
+        click("apply")
+        page.get_by_role("heading",name="整理完成").wait_for()
+        assert (base/"文件交付"/"归档.txt").is_file()
+        assert sorted(p.name for p in custom.iterdir())==["另组.tar","留下.txt"]
+        page.keyboard.press("Control+z")
+        page.get_by_label("选择 归档.txt",exact=True).wait_for()
+        picked.append(base/"新的归档根")
+        click("archive")
+        page.locator('[data-do="archive"][title$="新的归档根"]').wait_for()
+        assert Desktop(catalog,library,None).organizer_config()["archive"]==str(base/"新的归档根")
+        assert not (base/"新的归档根").exists()
+        (custom/"截图-矢量.svg").write_text("<svg/>",encoding="utf8")
+        click("refresh")
+        page.get_by_role("button",name="截图",exact=False).first.click()
+        page.locator(".gal-thumb").wait_for()
+        assert page.locator(".gal-thumb img").count()==0
+        click("overview")
+        page.locator("[data-first-library]").wait_for()
+        for w,h in [*sizes,(650,480)]:
+            page.set_viewport_size({"width":w,"height":h})
+            grid=page.locator("[data-home]").evaluate("""g=>{
+              const cards=[...g.children].filter(el=>el.getClientRects().length);
+              const boxes=cards.map(el=>el.getBoundingClientRect());
+              return {cols:getComputedStyle(g).gridTemplateColumns.split(' ').length,
+                overlap:boxes.some((a,i)=>boxes.slice(i+1).some(b=>a.right>b.left+1&&b.right>a.left+1&&a.bottom>b.top+1&&b.bottom>a.top+1)),
+                horizontal:g.scrollWidth>g.clientWidth+1};
+            }""")
+            assert grid=={"cols":2 if w>=900 else 1,"overlap":False,"horizontal":False},(w,grid)
+        page.locator('.tabs [data-tab="文件"]').click()
+        for action in ("theme","settings","refresh"):
+            control=page.locator(f'.top [data-action="{action}"]')
+            control.evaluate("""el=>el.addEventListener('click',e=>{
+                el.dataset.hit=String(e.isTrusted);e.stopImmediatePropagation();
+            },{capture:true,once:true})""")
+            control.click()
+            assert control.get_attribute("data-hit")=="true"
+        print("PASS empty library grid at five sizes and narrow toolbar hit tests",flush=True)
+        browser.close()
+        print("PASS overview, preview, selection, transactions and undo",flush=True)
+
+
+if __name__=="__main__":
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output",type=Path)
+    args=parser.parse_args()
+    args.output.mkdir(exist_ok=True,parents=True)
+    # Playwright starts its transport through asyncio's subprocess.Popen.
+    original=subprocess.Popen
+    class HiddenProcess(original):
+        def __init__(self,*args,**kw):
+            kw["creationflags"]=kw.get("creationflags",0)|subprocess.CREATE_NO_WINDOW
+            super().__init__(*args,**kw)
+    with tempfile.TemporaryDirectory(prefix="IndexDesk-Audit-",dir=Path.home(),ignore_cleanup_errors=True) as tmp, ExitStack() as stack:
+        base=Path(tmp)
+        stack.enter_context(patch("subprocess.Popen",HiddenProcess))
+        stack.enter_context(patch.dict(os.environ,{"LOCALAPPDATA":str(base/"local"),"APPDATA":str(base/"roaming")}))
+        stack.enter_context(patch("organizer_rules.shell_folder",side_effect=lambda key,default:base/default.name))
+        audit(base,args.output)

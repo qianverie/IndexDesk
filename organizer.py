@@ -13,7 +13,7 @@ import uuid
 from cleanup import file_exists_error, identity, metadata_handle
 from mutation_policy import name_allowed, require_path
 from organizer_fs import RecycleItemMissing, copy_verified, full_digest, locked_rename, physical, restore_bin, safe_directory, same_volume, stamp, verify_stamp
-from organizer_rules import asset_destination, defaults, is_installer, key, kind_of, local_path, locations, moment, project_roots, protected_directory, suggestions, validate
+from organizer_rules import PROJECT_EXT, desk_groups, asset_destination, defaults, is_installer, key, kind_of, local_path, locations, moment, project_roots, protected_directory, suggestions, validate
 from organizer_win32 import (READ_CONTROL, create_directory, locked_directories, remove_empty_directory, security,
                              verify_copy_dacl, volume_id)
 from windows_shell import recycle
@@ -94,7 +94,12 @@ class Organizer:
         roots=[Path(x) for x in config["inboxes"]]
         if p.parent not in roots or (not checked_root and protected_directory(p.parent)) or p.name.startswith((".","~","$")):
             return False
-        if not name_allowed(p.name) or not (kind_of(p) or is_installer(p,config)) or p.suffix[1:].lower() in config["excludeExtensions"]:
+        if config.get("desk"):
+            if p.suffix.lower()[1:] in PROJECT_EXT | {"torrent","part","crdownload","tmp","sys","dll"}:
+                return False
+        elif not (kind_of(p) or is_installer(p, config)):
+            return False
+        if not name_allowed(p.name) or p.suffix[1:].lower() in config["excludeExtensions"]:
             return False
         if any(p.is_relative_to(Path(x)) for x in config["exclude"]):
             return False
@@ -124,16 +129,27 @@ class Organizer:
                     if group["action"] in ARCHIVE_ACTIONS and group["id"] not in ignored
                     for row in group["items"]})
 
-    def scan(self, duplicates=False):
+    def scan(self, duplicates=False, *, source_name=None, days=0, recycle_installers=False):
         with self.lock:
             files, notices, backends = {}, [], []
+            stored_config = defaults()
             try:
-                config=self.config()
+                stored_config = self.editable_config()
+                config = validate(stored_config)
+                stored_key = key(config)
                 inboxes=config["inboxes"]
+                if source_name is not None:
+                    sources = dict(zip(("desktop","downloads"), defaults()["inboxes"]))
+                    sources["custom"] = config["customInbox"]
+                    if not sources.get(source_name) or days not in (0, 7):
+                        raise ValueError("请选择整理源和有效范围")
+                    inboxes = [sources[source_name]]
+                    config = {**validate({**config,"inboxes":inboxes,"days":days}), "desk":True}
             except (OSError,ValueError) as error:
                 # History and undo remain available when a configured directory goes offline.
                 notices.append("整理规则暂不可用："+str(error))
                 config=defaults()
+                stored_key=None
                 inboxes=[]
             kept=self.kept(config["days"]) if inboxes else set()
             protected_count=0
@@ -143,7 +159,7 @@ class Organizer:
                     safe_directory(root)
                     if not physical(root).is_dir() or protected_directory(root):
                         raise ValueError("目录不可用或受保护")
-                    candidates,mode=locations(self.source,root)
+                    candidates,mode=locations(None if source_name else self.source,root)
                     backends.append(mode)
                     torrent_names={p.stem.casefold() for p in candidates if p.suffix.casefold()==".torrent"}
                     for path in candidates:
@@ -156,18 +172,22 @@ class Organizer:
                         except (ValueError,OSError):continue
                 except (ValueError,OSError) as error:
                     notices.append(str(root)+" · "+str(error))
-            groups,active,guarded,waiting=suggestions(files,self.projects,config,duplicates)
+            if source_name:
+                groups,active,guarded,waiting=desk_groups(files,self.projects,config,recycle_installers)
+            else:
+                groups,active,guarded,waiting=suggestions(files,self.projects,config,duplicates)
             with closing(self.connect()) as db:
                 ignored={r[0] for r in db.execute("SELECT id FROM dismissed")}
             self.proposals={g["id"]:g for g in groups if g["id"] not in ignored}
-            self.scan_options=key(config)
+            self.scan_options=stored_key
+            self.preview_config=config
             self.snapshot={"proposals":[self.summary(g) for g in self.proposals.values()],
                            "proposedFiles":len({r["path"] for g in self.proposals.values() for r in g["items"]}),
                            "duplicateBytes":sum(r["size"] for g in self.proposals.values() if g["action"]=="duplicate" for r in g["items"]),
                            "projects":[{k:p[k] for k in ("id","title","anchor","modified","kind")} for p in active],
                            "protected":guarded+protected_count,"waiting":waiting,"scanned":len(files),"sources":list(dict.fromkeys(backends)),
                            "notices":notices,"duplicateScan":bool(duplicates),"history":self.history(),
-                           "skipped":len(ignored),"config":config}
+                           "skipped":len(ignored),"config":stored_config}
             return self.snapshot
 
     @staticmethod
@@ -234,13 +254,13 @@ class Organizer:
             raise ValueError("发现对应种子文件，已跳过")
         if self.projects and self.projects.owners_for_files([str(src)]):
             raise ValueError("该文件已有项目归属，保留原位")
-        if self.projects and row["action"] in {"asset","installer"}:
+        if self.projects and (row.get("desk") or row["action"] in {"asset","installer"}):
             with closing(self.projects.connect()) as db:
                 exclusions=db.execute("""SELECT d.project_id FROM decision d
                     JOIN visible_project p ON p.id=d.project_id
                     JOIN member m ON m.project_id=d.project_id AND m.key=d.key
                     WHERE d.key=? AND d.value='excluded' AND m.present=1""", (os.path.normcase(str(src)),))
-                if any(row["action"]=="installer" or pid==row["project"] for pid, in exclusions):
+                if any(row.get("desk") or row["action"]=="installer" or pid==row["project"] for pid, in exclusions):
                     raise ValueError("文件已在项目中排除，请重新扫描")
         if row["action"]!="link" and project_roots(self.projects,src.parents):
             raise ValueError("该目录已识别为工程，保留内部路径")
@@ -378,6 +398,8 @@ class Organizer:
                 if expected!=anchor_record or expected_dir!=target_id:
                     raise ValueError("工程文件或素材目录已被替换，请重新扫描")
             other_roots=project_roots(self.projects,(dest,*dest.parents))-{project}
+            if op.get("desk") and any(dest.is_relative_to(Path(root)) or Path(root).is_relative_to(dest) for root in config["inboxes"]):
+                raise ValueError("目标和整理源不能互相包含")
             if protected_directory(dest,project=marker_exemption(op)) or other_roots or any(dest.is_relative_to(Path(x)) for x in config["exclude"]):
                 raise ValueError("目标目录已受保护")
             if project:
@@ -407,19 +429,30 @@ class Organizer:
                 self.publish(op,temp,copied,final)
 
     def apply(self, group, ids):
-        if not isinstance(ids,list) or not ids or any(not isinstance(x,str) for x in ids):
+        return self.apply_selection({group: ids})
+
+    def apply_selection(self, selection):
+        if not isinstance(selection, dict) or not selection:
             raise ValueError("请选择要处理的文件")
         with self.writer():
-            current=self.proposals.get(group)
-            config=self.config()
-            if not current or self.scan_options!=key(config):raise ValueError("规则或提案已变化，请重新扫描")
-            wanted=set(ids)
-            rows=[r for r in current["items"] if r["id"] in wanted]
-            if len(rows)!=len(wanted):raise ValueError("选中的文件已过期")
+            if self.scan_options != key(self.config()):
+                raise ValueError("规则已变化，请重新扫描")
+            config = self.preview_config
+            rows = []
+            for group, ids in selection.items():
+                current = self.proposals.get(group)
+                if not current or not isinstance(ids,list) or not ids or any(not isinstance(x,str) for x in ids):
+                    raise ValueError("选中的分组或文件已过期")
+                wanted = set(ids)
+                matched = [r for r in current["items"] if r["id"] in wanted]
+                if len(matched) != len(wanted):
+                    raise ValueError("选中的文件已过期")
+                rows.extend(matched)
+            title = current["title"] if len(selection)==1 else "整理选中 · "+str(len(selection))+" 组"
             batch=uuid.uuid4().hex
             ops=[]
             with closing(self.connect()) as db, db:
-                db.execute("INSERT INTO batch VALUES(?,?,?)",(batch,current["title"],time.time()))
+                db.execute("INSERT INTO batch VALUES(?,?,?)",(batch,title,time.time()))
                 for row in rows:
                     for record, in db.execute("SELECT record FROM operation WHERE item=?",(row["id"],)):
                         if json.loads(record)["state"] not in {"undone","skipped"}:

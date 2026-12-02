@@ -27,8 +27,9 @@ SAFE_NAME = re.compile(r'^[^<>:"/\\|?*\x00-\x1f]{1,96}$')
 def defaults():
     return {"inboxes":[str(shell_folder("Desktop", Path.home()/"Desktop")),
                        str(shell_folder("{374DE290-123F-4565-9164-39C4925E467B}", Path.home()/"Downloads"))],
-            "archive":str(shell_folder("Personal", Path.home()/"Documents")/"IndexDesk 归档"),
+            "archive":str(shell_folder("Personal", Path.home()/"Documents")/"IndexDesk整理"),
             "days":7, "installerDays":7, "installerExtensions":["exe","msi","msix","msixbundle"],
+            "layout":"flat", "projectKeywords":{}, "customInbox":"", "destinations":{},
             "assetDirectory":"_assets", "exclude":[], "excludeExtensions":[], "mapping":{}}
 
 
@@ -76,6 +77,25 @@ def validate(config):
     for kind,name in mapping.items():
         if kind not in set(FILE_TYPES.values())|{"安装包"} or not isinstance(name,str) or not SAFE_NAME.fullmatch(name) or not name_allowed(name):
             raise ValueError("归档分类只能映射到普通目录名称")
+    layout = config.get("layout", "flat")
+    keywords = config.get("projectKeywords", {})
+    if layout not in ("flat", "month") or not isinstance(keywords, dict):
+        raise ValueError("请核对归档层级和项目名称")
+    for name, words in keywords.items():
+        if not SAFE_NAME.fullmatch(name) or not name_allowed(name) or not isinstance(words, list):
+            raise ValueError("项目名称应为普通单层目录名")
+        if any(not isinstance(word, str) or not word.strip() for word in words):
+            raise ValueError("关键词不能为空")
+    custom = config.get("customInbox", "")
+    destinations = config.get("destinations", {})
+    if not isinstance(destinations, dict):
+        raise ValueError("单组目标格式错误")
+    for value in [*destinations.values(), *([custom] if custom else [])]:
+        folder = local_path(value)
+        safe_directory(folder)
+        if protected_directory(folder):
+            raise ValueError("目录受保护")
+    out.update(layout=layout, projectKeywords=keywords, customInbox=custom, destinations=destinations)
     out.update(inboxes=list(map(str,inboxes)), archive=str(archive), days=days, exclude=[str(local_path(p)) for p in exclude],
                installerDays=installer_days, installerExtensions=sorted({s.lower().lstrip(".") for s in installers}),
                assetDirectory=asset_dir,excludeExtensions=sorted({s.lower().lstrip(".") for s in extensions}), mapping=mapping)
@@ -316,3 +336,60 @@ def suggestions(files, projects, config, duplicates):
     priority={"asset":0,"link":1,"installer":2,"duplicate":3,"version":4,"archive":5}
     ordered.sort(key=lambda g:(priority[g["action"]],g["title"],g["source"]))
     return ordered,active,guarded,waiting
+
+DESK_TYPES = ("截图", "图片", "文档", "压缩包", "安装包", "音视频", "其他")
+
+
+def desk_type(path, config):
+    kind = kind_of(path)
+    if is_installer(path, config) or path.suffix.lower() in {".dmg", ".pkg", ".appx", ".apk"}:
+        return "安装包"
+    if kind == "图片":
+        return "截图" if re.search(r"截图|屏幕快照|屏幕[截擷圖]|screenshot|screen[ _-]?(shot|capture)|snipaste", path.stem, re.I) else "图片"
+    if kind in {"文档", "表格", "演示"}:
+        return "文档"
+    return {"视频":"音视频", "音频":"音视频", "压缩文件":"压缩包"}.get(kind, "其他")
+
+
+def desk_groups(files, projects, config, recycle_installers):
+    owners, hints, active, excluded = relations(projects, list(files))
+    blocked = {path for path, _ in excluded} | set(owners)
+    roots = project_roots(projects, {parent for path in files for parent in path.parents})
+    keywords = dict(config["projectKeywords"])
+    active_names = {p["id"]:p["title"] for p in active if name_allowed(p["title"]) and SAFE_NAME.fullmatch(p["title"])}
+    for name in active_names.values():
+        keywords.setdefault(name, [])
+    groups = {}
+    guarded = waiting = 0
+    for path, sig in sorted(files.items()):
+        folded = ntpath.normcase(str(path))
+        if folded in blocked or any(parent in roots for parent in path.parents):
+            guarded += 1
+            continue
+        if config["days"] and sig[3]/1e9 > time.time()-config["days"]*86400:
+            waiting += 1
+            continue
+        matches = {active_names[pid] for pid, _, _ in hints[folded] if pid in active_names}
+        stem = path.stem.casefold()
+        if not matches:
+            matches = {name for name, words in keywords.items() if any(w.casefold() in stem for w in [name, *words])}
+        category = desk_type(path, config)
+        route = Path("项目") / matches.pop() if len(matches)==1 else Path(category)
+        project = len(route.parts)==2
+        if not project and config["layout"]=="month":
+            route /= datetime.fromtimestamp(sig[3]/1e9).strftime("%Y-%m")
+        default = Path(config["archive"]) / route
+        dest = Path(config["destinations"].get(str(default), default))
+        title = route.parts[-1] if project else category
+        action = "installer" if not project and category=="安装包" and recycle_installers else "archive"
+        group = groups.setdefault(str(default), {"title":title, "category":"项目" if project else category,
+            "route":str(route), "defaultDest":str(default), "dest":str(dest), "source":str(path.parent),
+            "action":action, "items":[]})
+        row = dict(path=str(path), name=path.name, size=sig[2], sig=sig, dest=str(dest),
+                   action=action, reason=str(route), desk=True)
+        row["id"] = key(row)
+        group["items"].append(row)
+    for group in groups.values():
+        group["id"] = key([r["id"] for r in group["items"]])
+    order = ("项目", *DESK_TYPES)
+    return sorted(groups.values(), key=lambda g:(order.index(g["category"]), g["route"])), active, guarded, waiting

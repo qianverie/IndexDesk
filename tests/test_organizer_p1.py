@@ -308,52 +308,38 @@ class OrganizerP1(unittest.TestCase):
             from playwright.sync_api import expect, sync_playwright
         except ImportError:
             self.skipTest("requires Playwright and Microsoft Edge")
-        root, _ = self.project()
+        self.project()
         assets = [self.file("Studio-A.png"), self.file("Studio-B.png")]
         installers = [self.file("tool.exe", 8), self.file("addon.msi", 8)]
-        self.file("today.msi")
-        self.desktop.organizer_config({**self.config, "days": 0})
+        self.desktop.organizer_config({**self.config, "customInbox":str(self.inbox)})
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel="msedge", headless=True)
+            browser = playwright.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
             page = browser.new_page()
-            page.set_content('<main><section data-organizer hidden></section></main>')
-            for name in ("organizer_scan","organizer_detail","organizer_apply","organizer_undo"):
+            page.set_content('<main><header class="top"></header><section data-organizer hidden></section></main>')
+            for name in ("organizer_workspace","organizer_config","organizer_execute","organizer_undo"):
                 page.expose_function(name, getattr(self.desktop, name))
+            page.expose_function("organizer_choose_folder", lambda:str(self.inbox))
             page.evaluate("window.organizer_thumbnail = async () => null")
             script = Path(__file__).resolve().parents[1] / "interface" / "organizer.js"
             page.add_script_tag(path=str(script))
-            page.evaluate("""() => window.mountInboxOrganizer(document.querySelector('main'),
-                {api: () => window}, () => {}, () => {}).show(true)""")
-            status = page.locator(".org-status")
-            expect(status).to_contain_text("1 个仍在等待期（安装包 7 天，归档 0 天）")
-            for title, confirm, paths in [("建议移入回收站", "移入回收站", installers),
-                                          ("归位到 Studio", "归位所选素材", assets)]:
-                card = page.locator(".org-card").filter(has=page.get_by_role("heading", name=title))
-                card.get_by_role("button", name="查看并选择").click()
-                dialog = page.get_by_role("dialog")
-                act = dialog.get_by_role("button", name=confirm, exact=True)
-                expect(act).to_be_disabled()
-                self.assertTrue(all(p.exists() for p in paths))
-                dialog.get_by_label("选择全部文件").check()
-                act.click()
-                expect(dialog).to_contain_text("2 项已处理")
-                self.assertTrue(all(not p.exists() for p in paths))
-                if paths is installers:
-                    dialog.get_by_role("button", name="完成").click()
-                    archive = Path(self.config["archive"])
-                    archive.write_bytes(b"unavailable as a directory")
-                    page.locator("[data-org-scan]").click()
-                    expect(status).to_contain_text("整理规则暂不可用")
+            with patch("organizer_rules.shell_folder",side_effect=lambda key,default:self.base/default.name):
+                page.evaluate("""() => window.mountInboxOrganizer(document.querySelector('main'),
+                    {api:()=>window,icon:()=>'',safe:String},()=>{},()=>{}).show(true)""")
+                page.get_by_role("button",name="自定义目录").click()
+                for category, paths in [("安装包", installers), ("Studio", assets)]:
+                    page.get_by_role("button", name=category, exact=False).click()
+                    if category=="安装包":
+                        page.get_by_role("button",name="切换为回收站").click()
+                        expect(page.locator(".dest-code")).to_have_text("Windows 回收站")
+                    other = "Studio" if category=="安装包" else "安装包"
+                    page.get_by_label("勾选整组 "+other).uncheck()
+                    page.get_by_label("勾选整组 "+category).check()
+                    page.get_by_role("button",name="一键整理选中").click()
+                    expect(page.get_by_role("heading",name="整理完成")).to_be_visible()
+                    self.assertTrue(all(not p.exists() for p in paths))
+                    if category=="Studio":
+                        self.assertTrue(all((Path(self.config["archive"])/"项目"/category/p.name).exists() for p in paths))
                     page.keyboard.press("Control+z")
-                else:
-                    self.assertTrue(all((root / "_assets" / p.name).is_file() for p in paths))
-                    dialog.get_by_role("button", name="撤销本批").click()
-                dialog.get_by_role("button", name="确认撤销").click()
-                expect(dialog).to_contain_text("2 项已撤销")
-                self.assertTrue(all(p.read_bytes() == p.name.encode() for p in paths))
-                dialog.get_by_role("button", name="完成").click()
-                if paths is installers:
-                    self.assertEqual(archive.read_bytes(), b"unavailable as a directory")
-                    archive.unlink()
-                    page.locator("[data-org-scan]").click()
+                    expect(page.get_by_label("勾选整组 "+category)).to_have_count(1)
+                    self.assertTrue(all(p.read_bytes()==p.name.encode() for p in paths))
             browser.close()

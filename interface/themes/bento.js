@@ -234,7 +234,7 @@ window.themeHost.register("bento",(root,c)=>{
     $("[data-home]").hidden=projectsOpen||!home||showOrganizer;
     root.getRootNode().host.toggleAttribute("data-overview", !$("[data-home]").hidden);
     const native=s.data?.indexMode==="native";
-    scopeControl.querySelector('[data-scope="disk"]').hidden=native;
+    scopeControl.querySelector('[data-scope="disk"]').hidden=native && !s.data.everythingConnected;
     const setup=s.data?.ready===false;
     const historyOnly=s.data?.ready && s.data.indexMode!=="native" && s.data.everythingConnected===false;
     const setupCard=$("[data-first-library]"), historyTools=$("[data-history-tools]");
@@ -782,6 +782,7 @@ window.themeHost.register("bento",(root,c)=>{
       if(!running || !count.textContent){
         const projects=await c.api().list_projects();
         if(ticket!==projectStatusVersion || !root.isConnected)return;
+        if(s.data?.counts)s.data.counts.projects=projects.length;
         count.textContent=fmt(projects.length);
         $("[data-home-count=projects]").textContent=fmt(projects.length);
       }
@@ -907,7 +908,7 @@ window.themeHost.register("bento",(root,c)=>{
     if(!entries.length)elements.innerHTML=s.data?.ready===false?
       `<div class="theme-empty bento-empty">${s.data.appsReady?"没有匹配项 · 目前仅收录本机应用":"正在读取本机应用…"}<button type="button" data-action="settings">设置</button></div>`:
       `<div class="theme-empty bento-empty">文件库没有匹配项
-      ${s.filters.text.length>=2?'<button type="button" data-scope="disk">去全盘搜索</button>':""}</div>`;
+      ${s.filters.text.length>=2 && s.data?.everythingConnected?'<button type="button" data-scope="disk">去全盘搜索</button>':""}</div>`;
     $("[data-browser] [data-progress]").dataset.idle=(s.filters.text?"文件库 · ":"")+fmt(s.result?.count)+" 项";
     markPrimary();
   }
@@ -1202,7 +1203,7 @@ window.themeHost.register("bento",(root,c)=>{
         else showSearchNotice(searchScope==="content"?"没有找到含这段文字的画面":"没有找到匹配的文件或文件夹",
           "可以缩短关键词后再试。",query,"清空搜索",()=>enterScopeQuery(""));
       }
-      const engine=searchScope==="content"?"本地画面文字":s.data?.indexMode==="native"?"本地文件索引":"Everything";
+      const engine=searchScope==="content"?"本地画面文字":s.data?.indexMode==="native" && (activeLocation || !s.data.everythingConnected)?"本地文件索引":"Everything";
       $("[data-disk-status]").textContent=fmt(query.paths.size)+" 项 · "+engine+(query.next!==null?" · 下滚继续":"");
       requestAnimationFrame(checkDiskEnd);
       if(query.openWhenReady){
@@ -1385,7 +1386,7 @@ window.themeHost.register("bento",(root,c)=>{
   function view(name,project,record=true,location=null,memberKey){
     if(organizer.busy()){c.notify("正在处理整理批次，请等本批完成。");return;}
     if(cleanupController?.busy()){c.notify("正在处理所选文件，完成后可离开清理页。");return;}
-    const nativeDisk=name==="全盘" && s.data?.indexMode==="native";
+    const nativeDisk=name==="全盘" && !location?.member && s.data?.indexMode==="native" && !s.data.everythingConnected;
     if(name==="整理" || name==="首页"){
       organizerHome=name==="整理";
       window.themeHost.bentoHomeMode=organizerHome?"organizer":"overview";

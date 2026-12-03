@@ -148,6 +148,130 @@ class NativeIndexTests(unittest.TestCase):
         self.assertEqual(self.api.summary()["counts"]["files"], 1)
         self.assertEqual(self.api.summary()["nativeStats"]["roots"], [str(self.docs)])
 
+    def test_cli_override_export_and_failure_keep_native_settings(self):
+        from main import main
+        from overview_fixture import make_es
+        from catalog import save_source_options
+        import sys
+        exe = make_es(self.base)
+        self.select((self.docs, True))
+        data = self.api._catalog.data
+        save_source_options(data, "saved", str(exe))
+        files = [data / "native-roots.json", data / "source.json"]
+        saved = [p.read_bytes() for p in files]
+        args = ["main.py", "--refresh", "--data-dir", str(data)]
+        for override, instance in [(["--es", str(exe)], "saved"), (["--instance", "work"], "work")]:
+            with patch.object(sys, "argv", args + override):
+                main()
+            self.assertEqual(exe.with_name("exports.txt").read_text().splitlines()[-1], instance)
+            self.assertEqual(self.api._catalog.metadata()["source"], instance)
+        stamp = self.api._catalog.metadata()["time"]
+        with patch.object(sys, "argv", args + ["--es", str(self.base / "missing.exe")]):
+            with self.assertRaisesRegex(RuntimeError, "es.exe"):
+                main()
+        exe.with_name("offline").touch()
+        with patch.object(sys, "argv", args + ["--instance", "offline"]):
+            with self.assertRaisesRegex(RuntimeError, "未连接"):
+                main()
+        self.assertEqual(self.api._catalog.metadata()["time"], stamp)
+        self.assertEqual([p.read_bytes() for p in files], saved)
+
+    def test_rebuild_from_offline_snapshot_ui_and_cli(self):
+        import sys
+        from main import main
+        (self.docs / "report.txt").touch()
+        self.select((self.docs, True))
+        stamp = self.api.summary()["fullScanTime"]
+        self.docs.rename(self.base / "offline")
+        self.api.refresh("", True)
+        self.finished()
+        with patch.object(sys, "argv", ["main.py","--rebuild-library","--data-dir",str(self.api._catalog.data)]):
+            main()
+        self.assertEqual(self.api.summary()["counts"]["files"], 1)
+        self.assertEqual(self.api.summary()["fullScanTime"], stamp)
+        from native_index import save_roots
+        save_roots(self.api._catalog.data, [{"path":str(self.base / "Downloads"), "enabled":True}])
+        self.api.refresh("", True)
+        self.finished()
+        self.assertEqual(self.api.summary()["counts"]["files"], 0)
+
+    def test_maintenance_skips_bad_times_and_acknowledges_later_jobs(self):
+        from datetime import datetime
+        from contextlib import closing
+        from threading import Event, Thread
+        import sqlite3
+        self.select((self.docs, True))
+        lib = self.api._library
+        for mode in ("native", "everything"):
+            with closing(lib.connect()) as db, db:
+                db.execute("UPDATE library_meta SET value=? WHERE key='index_mode'", (mode,))
+            paths = [self.docs / (mode+str(i)+".txt") for i in range(4)]
+            for path in paths:
+                path.touch()
+            with patch.object(lib, "_apply_next_file_job", return_value=False):
+                lib.sync_file_paths(paths[:3])
+                lib.sync_file_paths(paths[3:])
+            stop = Event()
+            with patch(("native_index" if mode=="native" else "library")+".datetime",
+                       wraps=datetime) as clock:
+                clock.fromtimestamp.side_effect = [ValueError(), OverflowError(), OSError(),
+                                                   datetime.now().astimezone()]
+                worker = Thread(target=lib.maintain_search, args=(stop,))
+                worker.start()
+                try:
+                    deadline = time.monotonic()+5
+                    with closing(sqlite3.connect(lib.file_queue)) as queue:
+                        while queue.execute("SELECT count(*) FROM pending").fetchone()[0]:
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(.02)
+                    self.assertTrue(worker.is_alive())
+                finally:
+                    stop.set()
+                    worker.join(5)
+            self.assertEqual(self.api.page({"kind":"文件","text":mode}, 0)["count"], 1)
+            if mode == "native":
+                self.assertEqual(self.api.summary()["nativeStats"]["errors"], 3)
+
+    def test_full_scan_age_survives_outside_scope_sync(self):
+        self.select((self.docs, True))
+        old = self.api.summary()
+        self.api._library.sync_file_paths([self.base / "outside.txt"])
+        new = self.api.summary()
+        self.assertEqual(new["fullScanTime"], old["fullScanTime"])
+        self.assertNotEqual(new["catalogTime"], old["catalogTime"])
+
+    def test_legacy_increment_cannot_supply_a_full_scan_date(self):
+        from contextlib import closing
+        self.select((self.docs, True))
+        with closing(self.api._catalog.connect()) as db, db:
+            db.execute("DELETE FROM meta WHERE key='full_scan_time'")
+        self.api.refresh("", True)
+        self.finished()
+        self.assertEqual(self.api.summary()["fullScanTime"], "")
+        self.api._library.sync_file_paths([self.base / "outside.txt"])
+        self.assertEqual(self.api.summary()["fullScanTime"], "")
+
+    def test_mapped_network_volume_rejected_at_save_and_scan(self):
+        (self.docs / "private.txt").touch()
+        with patch("native_index.ctypes.windll.kernel32.GetDriveTypeW", return_value=4):
+            with self.assertRaisesRegex(ValueError, "本机磁盘"):
+                self.api.save_index_roots([{"path":str(self.docs),"enabled":True}])
+            stats = refresh_native(self.api._catalog, [{"path":str(self.docs),"enabled":True}], lambda _:None)
+        self.assertEqual((stats["files"],stats["skipped"]), (0,1))
+
+    def test_native_git_noise_and_parent_ownership(self):
+        root = self.docs / "Atlas"
+        nested = root / "client"
+        nested.mkdir(parents=True)
+        (nested / "pyproject.toml").write_text('[project]\\nname="client"')
+        (nested / "main.py").touch()
+        for folder in [root, self.docs / "fixtures" / "demo"]:
+            git = folder / ".git"
+            git.mkdir(parents=True)
+            (git / "HEAD").write_text("ref: refs/heads/main")
+        self.select((self.docs, True))
+        self.assertEqual([p["title"] for p in self.api.list_projects()], ["Atlas"])
+
     def test_simultaneous_new_profile_initialization(self):
         profile = self.base / "new-profile"
         start = threading.Barrier(8)

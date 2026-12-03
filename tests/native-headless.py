@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 from unittest.mock import patch
+from threading import Event
 
 from PIL import Image, ImageColor
 from playwright.sync_api import sync_playwright, expect
@@ -36,7 +37,7 @@ FILES = {
     "overview": "05-overview-populated.png",
 }
 CONTROLS = {
-    "settings": ["#settings-title","#settings legend","#native-mode","#native-roots label","#settings summary",
+    "settings": ["#native-roots .remove-root","#settings-title","#settings legend","#native-mode","#native-roots label","#settings summary",
                  "#settings label","#settings .dialog-note","#settings select","#settings button"],
     "files": ["[data-bsearch]","[data-file-type]", "[data-items] [data-item] .caption",
               ".gallery-context",".gallery-size", "[data-selection] button", "[data-file-directory]"],
@@ -52,7 +53,7 @@ READ = set("""
     summary preferences system_pages page job set_chrome sync_shortcuts launcher_items dashboard
     browse_locations storage_volumes storage_groups activity chronology daily_entries breakdown
     search_projects list_projects project_status project_review_queue project_details last_project_visit
-    recent_project_visits pending_project_review remember_project project_cover project_image previews
+    project_file_location recent_project_visits pending_project_review remember_project project_cover project_image previews
     related subgroups disk_search asset_search asset_status organizer_workspace organizer_thumbnail
     organizer_config organizer_history index_settings save_preferences
 """.split())
@@ -83,7 +84,7 @@ def load_app(context, work, api, bridge):
     return page
 
 
-def expect_scan(api,work):
+def expect_scan(api,work, delay_projects=False):
     started = time.monotonic()
     startup=[]
     initial=api.summary()
@@ -93,17 +94,37 @@ def expect_scan(api,work):
             receipt=api.refresh(*args)
             startup.append({"args":args,"receipt":receipt})
             return receipt
+        if name=="scan_projects": return api.project_status()
         if name=="set_chrome":
             return None
         if name not in READ or name=="organizer_config" and args:
             raise AssertionError("Unexpected cold-start RPC "+name)
         return getattr(api,name)(*args)
-    with sync_playwright() as pw, open_browser(pw,work) as context:
+    release = Event()
+    scan = api._projects.scan
+    def delayed_scan(*args, **kwargs):
+        if delay_projects and not release.wait(30):
+            raise AssertionError("project scan gate timed out")
+        return scan(*args, **kwargs)
+    with patch.object(api._projects, "scan", delayed_scan), sync_playwright() as pw, open_browser(pw,work) as context:
         page=load_app(context,work,api,startup_rpc)
         page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
         while not startup and time.monotonic()-started<30:
             page.wait_for_timeout(50)
         assert len(startup)==1 and startup[0]["receipt"]["status"]=="running",startup
+        if delay_projects:
+            try:
+                page.locator('.tabs [data-tab="首页"]').click()
+                page.wait_for_function("()=>state.data?.ready && !state.activeJob")
+                assert page.evaluate("state.data.counts.projects") == 0
+                expect(page.locator("[data-home-count=projects]")).to_have_text("0")
+            finally:
+                release.set()
+            page.wait_for_function("()=>state.data.counts.projects>0")
+            total = api._projects.count()
+            for label in ("文件", "首页"):
+                page.locator('.tabs [data-tab="'+label+'"]').click()
+            expect(page.locator("[data-home-count=projects]")).to_have_text(str(total))
     for status in (api.job, api.project_status):
         while True:
             job = status()
@@ -130,7 +151,7 @@ def luminance(rgb):
     return sum(linear(c)*weight for c,weight in zip(rgb, (.2126,.7152,.0722)))
 
 
-def write_report(output, report):
+def write_report(output, report, fixture=False):
     scan=json.loads((output/"scan.json").read_text("utf8"))
     stats=scan["nativeStats"]
     count=scan["counts"]
@@ -141,8 +162,8 @@ def write_report(output, report):
            f"首页显示 {count['files']:,} 个文件、{count['apps']:,} 个应用和 {count['projects']:,} 个项目。"
            "三个计数分别与文件分页、应用分页和项目列表核对。","",
            "## 本机扫描范围","",*["- `"+s+"`" for s in stats["roots"]],"",
-           "六个目录由 Windows 用户文件夹注册信息解析。测试从空的私有 SQLite 库启动，并禁用 Everything 工具发现。"
-           "应用注册读取自本机。临时文件、设置、索引以及 Edge 用户数据均位于本报告旁的 isolated 目录内。"
+           ("扫描目录、文件、应用注册和 Everything 命令行工具均由测试创建。" if fixture else "六个目录由 Windows 用户文件夹注册信息解析。测试从空的私有 SQLite 库启动，并禁用 Everything 工具发现。"
+           "应用注册读取自本机。")+"临时文件、设置、索引以及 Edge 用户数据均位于本报告旁的 isolated 目录内。"
            "可选的后台 OCR 已关闭，Windows 缩略图只读缓存。","",
            "## 实际页面检查","","| 页面 | 视口 | 文本样本 | 最低对比度 | 低于阈值 | 几何问题 |",
            "| --- | --- | ---: | ---: | ---: | ---: |"]
@@ -184,8 +205,8 @@ def write_report(output, report):
                   f"$env:PYTHONPATH = '{os.environ.get('PYTHONPATH','')}'",
                   "$env:PYTHONDONTWRITEBYTECODE = '1'","$env:PYTHONUTF8 = '1'",
                   f"$auditOut = Join-Path '{output.parent}' ('indexdesk-native-' + [guid]::NewGuid())",
-                  f"& '{sys.executable}' -B tests/native-headless.py $auditOut",
-                  f"& '{sys.executable}' -B tests/native-headless.py $auditOut --reuse-scan","```",""])
+                  f"& '{sys.executable}' -B tests/native-headless.py $auditOut"+(" --fixture" if fixture else ""),
+                  *([] if fixture else [f"& '{sys.executable}' -B tests/native-headless.py $auditOut --reuse-scan"]),"```",""])
     (output/"report.md").write_text("\n".join(lines),encoding="utf8")
     assert not findings,"; ".join(findings)
     assert all(l["colors"] for l in report["layouts"])
@@ -222,13 +243,22 @@ def measure(page, name, output, report):
     page.set_viewport_size({"width":1120,"height":700})
 
 
-def run_ui(api, work, output, report):
+def run_ui(api, work, output, report, fixture=False):
     calls, errors, handoffs, denied = Counter(), [], [], []
     queries = []
+    directory_calls = []
+    folders = []
     sections = {}
     report.update(layouts=[], sections=sections, errors=errors, shellRequests=handoffs, denied=denied)
     def rpc(name, args):
         calls[name] += 1
+        if name=="disk_file_action" and fixture:
+            assert args[0]=="copy"
+            with patch.object(api,"_clipboard") as clipboard:
+                api.disk_file_action(*args)
+                clipboard.assert_called_once_with(args[1])
+            handoffs.append([name,args])
+            return None
         if name in SHELL:
             handoffs.append([name,args])
             return None
@@ -240,6 +270,8 @@ def run_ui(api, work, output, report):
             denied.append(name)
             raise AssertionError("Unapproved RPC "+name)
         value = getattr(api,name)(*args)
+        if name == "project_file_location": folders.append(value)
+        if name == "disk_search": directory_calls.append(args)
         if name == "page":
             queries.append((args[0],value["count"]))
         return value
@@ -371,6 +403,39 @@ def run_ui(api, work, output, report):
                 sections["overview"].setdefault("searchResults",{})[kind]=query
             tab("首页")
             tab("项目")
+            if fixture:
+                for workflow in (False, True):
+                    controls("[data-project-id$='harbour series_00001_.png']").click()
+                    row=controls("[data-member-key$='harbour series_00001_.png']")
+                    page.evaluate("""() => {
+                      const rpc=window.nativeBridge;
+                      window.nativeBridge=async(name,args)=>{
+                        if(name==="disk_search" && args.length===6){
+                          window.nativeBridge=rpc;
+                          await new Promise(r=>window.releaseDirectory=r);
+                        }
+                        return rpc(name,args);
+                      };
+                    }""")
+                    if workflow:
+                        row.locator("summary").filter(has_text="制作工作流").click()
+                        row.locator("[data-workflow-source]").filter(has_text="Blue Studio").click()
+                    else:
+                        row.locator("[data-member-folder]").click()
+                    member=folders[-1]["member"]
+                    card=controls(".disk-result").filter(has_text=member["name"]).first
+                    expect(card).to_be_focused()
+                    expect(card).to_have_attribute("aria-pressed","true")
+                    page.wait_for_function("()=>typeof releaseDirectory==='function'")
+                    assert controls(".disk-result").count()==1
+                    controls('[data-selection] [data-result-action="copy"]').click()
+                    assert handoffs[-1]==["disk_file_action",["copy",member["path"],member["access"]]]
+                    page.evaluate("()=>{releaseDirectory();delete window.releaseDirectory;}")
+                    expect(controls("[data-disk-status]")).to_contain_text("项")
+                    assert directory_calls[-1][-2:]==[folders[-1]["path"],folders[-1]["access"]]
+                    tab("项目")
+                    if controls("#projects-back").is_visible():
+                        controls("#projects-back").click()
             projects=api.list_projects()
             # Prefer a real project outside leftover QA directories when both exist.
             personal=next((p for p in projects if not re.search(r"(?:review|fixture|audit|test)[-_]",p["anchor"],re.I)),projects[0])
@@ -412,6 +477,22 @@ def run_ui(api, work, output, report):
             expect(controls("[data-option=grouping]")).to_have_value("type")
             grouping.select_option("project")
             expect(controls("[data-option=grouping]")).to_have_value("project")
+            if fixture:
+                tab("文件")
+                missing = "absent-in-library"
+                search.fill(missing)
+                controls(".bento-empty").filter(has_text="没有匹配项").wait_for()
+                assert controls(".bento-empty [data-scope=disk]").count() == 0
+                # Configure the private executable and verify its live search receives the query.
+                from overview_fixture import make_es
+                exe = make_es(work)
+                with patch("catalog.find_es",return_value=exe):
+                    api.configure_index_source(None,None,verify=True)
+                    page.evaluate("loadSummary()")
+                    search.fill(missing+"-wide")
+                    controls(".bento-empty [data-scope=disk]").click()
+                    expect(controls("[data-disk-status]")).to_contain_text("1 项")
+                    assert [missing+"-wide",0] in directory_calls
             errors.extend(page.evaluate("window.auditErrors || []"))
             assert not errors and not denied,(errors,denied)
         finally:
@@ -422,6 +503,7 @@ def run_ui(api, work, output, report):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output",type=Path)
+    parser.add_argument("--fixture",action="store_true",help="Scan only generated samples and app registrations.")
     parser.add_argument("--scan-only",action="store_true")
     parser.add_argument("--reuse-scan",action="store_true",help="Use a private snapshot previously created here.")
     args=parser.parse_args()
@@ -461,6 +543,30 @@ def main():
         source=Everything(catalog.data,"",None)
         # Production native fallback runs with no discoverable ES; never contact an instance.
         stack.enter_context(patch("catalog.find_es",side_effect=ValueError("Everything disabled for acceptance")))
+        if args.fixture:
+            from overview_fixture import overview_fixture
+            from test_workflow_sources import seed
+            home = work/"user"
+            home.mkdir()
+            api, _ = stack.enter_context(overview_fixture(home))
+            custom = home/"设计素材"
+            custom.mkdir()
+            (custom/"样稿.txt").write_text("sample")
+            seed(home/"Documents"/"Studio")
+            api._preferences.save({"auto_refresh":False,"theme":"bento","bento_motion":"reduced"})
+            roots = [custom, home/"Desktop", home/"Documents", home/"Downloads"]
+            save_roots(api._catalog.data,[{"path":str(p),"enabled":True} for p in roots])
+            dump(output/"scan.json",expect_scan(api,work,delay_projects=True))
+            # make_es writes its CSV sample in Documents.
+            (work/"Documents").mkdir()
+            report={}
+            try:
+                run_ui(api,work,output,report,fixture=True)
+            finally:
+                dump(output/"measurements.json",report)
+            write_report(output,report,fixture=True)
+            print("PASS generated native profile, delayed recognition, both member locations and live search")
+            return
         api=Desktop(catalog,Library(catalog),source)
         stack.callback(api._previews.shutdown)
         if not args.reuse_scan:

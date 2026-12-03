@@ -54,10 +54,13 @@ def audit(base, output):
                  "organizer_config","organizer_execute","organizer_undo","organizer_history","organizer_open_destination"}
     picked = []
     opened = []
+    undo_calls = []
+    rpc_names.update(("list_projects", "project_status", "search_projects", "recent_project_visits"))
     scan_failure = False
     def rpc(method, args):
         if method=="organizer_workspace" and scan_failure:
             raise OSError("测试目录扫描失败")
+        if method=="organizer_undo": undo_calls.append(args[0])
         if method=="organizer_open_destination":
             with patch("desktop.os.startfile",side_effect=opened.append):
                 return desktop.organizer_open_destination(*args)
@@ -292,6 +295,26 @@ def audit(base, output):
         assert not (destination.parent/"项目").exists()
         print("PASS separate Studio and STUDIO IDs: north.png and south.png archived by type",flush=True)
         print("PASS protected inactive inbox and rejected stale project preview after restore",flush=True)
+        (downloads/"north.png").write_bytes(b"new north")
+        projects.display_action(project_ids["STUDIO"], "archive")
+        def open_related(pid):
+            page.locator('.tabs [data-tab="项目"]').click()
+            page.locator('[data-organize-project="'+pid+'"]').click()
+        open_related(project_ids["Studio"])
+        click("apply")
+        page.get_by_role("heading",name="整理完成").wait_for()
+        a = desktop.organizer_history()[0]["id"]
+        projects.display_action(project_ids["STUDIO"], "restore")
+        open_related(project_ids["STUDIO"])
+        page.get_by_role("heading", name="此目录没有该项目的待整理文件").wait_for()
+        assert page.locator('[data-do="last"]').is_disabled()
+        previous = list(undo_calls)
+        page.keyboard.press("Control+z")
+        click("history")
+        page.locator('[data-do="undo"][data-id="'+a+'"]').click()
+        page.get_by_text("已撤销 1",exact=False).first.wait_for()
+        assert undo_calls == previous + [a]
+        print("PASS empty project B ignores Ctrl+Z, explicit history restores A",flush=True)
         click("overview")
         page.locator("[data-first-library]").wait_for()
         for w,h in [*sizes,(650,480)]:

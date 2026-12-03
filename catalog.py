@@ -479,7 +479,7 @@ class Catalog:
             db.execute("DELETE FROM meta WHERE key IN ('storage_groups_v1','storage_extensions_v1')")
             db.execute("DROP TABLE IF EXISTS files")
             db.execute(FILES_SCHEMA)
-            db.execute("DELETE FROM meta WHERE key IN ('native_stats','native_selection')")
+            db.execute("DELETE FROM meta WHERE key IN ('native_stats','native_selection','full_scan_time')")
             db.execute("DROP TABLE IF EXISTS native_git")
             batch = []
             count = 0

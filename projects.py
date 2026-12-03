@@ -20,14 +20,14 @@ from catalog import enable_wal
 from creative_projects import discover_creative
 import kdenlive_media
 from artwork_projects import discover_artwork
-from manifest_projects import discover_manifests, MODEL_SUPPORT, plain_local
+from manifest_projects import discover_manifests, MODEL_SUPPORT
 from project_media_tags import associations,project_names,read_clues,sync_media_tags
 from project_image_matches import file_stamp, preview as picture_preview, sync_pictures, valid_pair
 import project_video_matches as video_matches
 from library import BROWSE_GROUPS, FILE_TYPES, SYSTEM_AREAS, excluded, local_path, shell_folder
 from media_preview import can_read
 from markdown_assets import document_references
-from source_projects import discover_source_roots, git_marker
+from source_projects import discover_source_roots
 from node_assets import project_media
 from work_titles import title_matches
 from workflow_sources import CHOICE as WORKFLOW_CHOICE, PREFIX as WORKFLOW_PREFIX, current_claim, discover_workflows
@@ -763,14 +763,6 @@ class Projects:
         # The directory walker prunes .git, recording its parent as a candidate
         # so a Git-only workspace can be recognized without indexing Git objects.
         native = raw.execute("SELECT 1 FROM sqlite_master WHERE name='native_git'").fetchone()
-        if native:
-            known = {root[0] for root in roots}
-            for folder, modified in raw.execute("SELECT folder,modified FROM native_git"):
-                key = ntpath.normcase(folder)
-                head = Path(folder) / ".git" / "HEAD"
-                if (key not in known and self._eligible(str(Path(folder) / "source.marker"), "本地扫描目录")
-                        and plain_local(head) and git_marker(str(head), "head")):
-                    roots.append((key, folder, ntpath.basename(folder), (str(head), modified), []))
         root_keys={root[0] for root in roots}
         for key,folder,title,git,manifests in roots:
             project_id = "源码|"+key

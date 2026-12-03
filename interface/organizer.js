@@ -17,7 +17,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   const btn = (action,label,cls="tiny-btn",extra="") => `<button type="button" class="${cls}" data-do="${action}" ${extra}>${label}</button>`;
   const swatch = g => `<span class="swatch-icon tone-${tones[g.category]||"peach"}">${c.icon(symbols[g.category])}</span>`;
   const current = () => snap?.proposals.find(g=>g.route===route);
-  const latest = () => batches.find(b=>b.undoable);
+  const pageBatch = () => batches.find(b=>b.undoable && (completed ? b.id===completed.id : !projectScope));
   const eligible = (g,f) => !recycleGroups.has(g.id)||f.canRecycle;
   const chosen = g => g.items.filter(f=>eligible(g,f)&&!excluded.has(f.path));
   function navigation(){
@@ -79,7 +79,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     return `<div class="full-pane"><section class="history-card"><h2>撤销记录</h2>${batches.map(b=>`<article class="hist-row"><div><b>${esc(b.title)}</b><div>${new Date(b.created*1000).toLocaleString()} · ${b.count} 项 · 已完成 ${b.done} · 已撤销 ${b.undone}</div>${b.issues.map(i=>`<small>${esc(i.path)} · ${esc(i.detail)}</small>`).join("<br>")}${categoryButtons(b)}</div>${btn("undo","整批撤销","btn-undo",`data-id="${b.id}" ${b.undoable?"":"disabled"}`)}</article>`).join("")||"<p>暂无整理记录</p>"}</section></div>`;
   }
   function empty(){
-    const batch=projectScope&&!completed?null:latest();
+    const batch=pageBatch();
     return `<div class="full-pane"><section class="zen-card"><div class="zen-badge">${snap.notices.length?"…":"✓"}</div><h2>${completed?"整理完成":snap.notices.length?"整理目录暂不可用":projectScope?"此目录没有该项目的待整理文件":sources[source]+"已清爽"}</h2>
       <p>${completed?"已处理 "+completed.done+" 个文件，事务已保存在本机。":batch?"上次整理已处理 "+batch.done+" 项，事务已保存在本机。":"当前范围没有待整理文件。"}</p><div class="zen-actions">
       ${btn("last","一键撤销刚才整理","btn-undo",batch?"":"disabled")}${btn("openRoot","打开归档文件夹","btn-undo")}${categoryButtons(completed||batch)}</div>
@@ -201,7 +201,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
       else completed=result;
     }
     if(action==="last"||action==="undo"){
-      const batch=action==="last"?latest():batches.find(b=>b.id===el.dataset.id);
+      const batch=action==="last"?pageBatch():history && batches.find(b=>b.undoable && b.id===el.dataset.id);
       if(!batch)return;
       const result=await api().organizer_undo(batch.id);
       completed=null;
@@ -235,7 +235,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     }
   };
   document.addEventListener("keydown",e=>{
-    if(visible&&e.ctrlKey&&e.key.toLowerCase()==="z"&&!host.querySelector("dialog[open]")&&latest()){
+    if(visible&&e.ctrlKey&&e.key.toLowerCase()==="z"&&!host.querySelector("dialog[open]")&&pageBatch()){
       e.preventDefault();run(()=>act("last"));
     }
   },{signal:life.signal});

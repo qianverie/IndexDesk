@@ -241,19 +241,24 @@ class Organizer:
                 "bytes":sum(r["size"] for r in group["items"]),
                 "preview":[{"id":r["id"],"name":r["name"]} for r in group["items"][:4]]}
 
-    def detail(self, group):
+    def detail(self, group, reserved=None):
         with self.lock:
             current=self.proposals.get(group)
             if not current:raise ValueError("提案已更新，请重新扫描")
             rows = []
+            if reserved is None:
+                reserved = set()
             for item in current["items"]:
                 row = {k:item[k] for k in ("id","name","path","size","reason","canRecycle","project_id") if k in item}
                 if item.get("desk"):
                     target = Path(item["dest"]) / item["name"]
                     for candidate in publication_paths(target):
-                        if not os.path.lexists(candidate):
+                        if candidate not in reserved and not os.path.lexists(candidate):
+                            reserved.add(candidate)
                             target = candidate
                             break
+                    else:
+                        raise ValueError("无法生成唯一目标文件名")
                     row["target"] = str(target)
                 rows.append(row)
             return rows

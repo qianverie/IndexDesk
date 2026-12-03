@@ -6,6 +6,9 @@ import re
 import tomllib
 from collections import defaultdict
 
+from itertools import chain
+from pathlib import Path
+from manifest_projects import plain_local
 from library import local_path
 from media_preview import can_read
 
@@ -83,10 +86,16 @@ def discover_source_roots(raw, eligible):
     markers = ("head",".git",*BUILD_MARKERS)
     git, manifests = {}, defaultdict(list)
     folders = {}
-    for path,area,modified in raw.execute(
+    indexed = raw.execute(
         "SELECT path,area,modified FROM files WHERE name COLLATE NOCASE IN ("+",".join("?" for _ in markers)+")",
         markers
-    ):
+    )
+    native = ()
+    if raw.execute("SELECT 1 FROM sqlite_master WHERE name='native_git'").fetchone():
+        native = ((str(head), "本地扫描目录", modified)
+                  for folder, modified in raw.execute("SELECT folder,modified FROM native_git")
+                  if plain_local(head := Path(folder) / ".git" / "HEAD"))
+    for path,area,modified in chain(indexed, native):
         name = ntpath.basename(path).lower()
         folder = ntpath.dirname(path)
         if name=="head":

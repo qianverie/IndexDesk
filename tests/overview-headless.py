@@ -114,13 +114,13 @@ def connection_settings(page):
         options.locator("summary").click()
 
 
-def audit_local_settings(browser, base):
+def audit_local_settings(browser, base, output):
     base.mkdir()
-    custom = base / "isolated-inbox"
-    custom.mkdir()
-    sample = custom / "selected-source.py"
-    sample.touch()
     with overview_fixture(base) as (api, _):
+        custom = base / "Documents" / "自定义素材目录"
+        custom.mkdir()
+        sample = custom / "selected-source.py"
+        sample.touch()
         api._library.rebuild(lambda _: None, apps_only=True)
         api._preferences.save({"auto_refresh": False})
         api._window = Mock(native=None)
@@ -150,6 +150,57 @@ def audit_local_settings(browser, base):
         settings.click()
         added.wait_for()
         assert added.locator("input").is_checked() and page.locator("#native-roots input:checked").count() == 1
+        page.set_viewport_size({"width":1120, "height":700})
+        line = added.locator("..")
+        remove = line.get_by_role("button", name="移除 "+str(custom))
+        remove.scroll_into_view_if_needed()
+        assert line.evaluate("""el=>{
+          const [label,button]=el.children, a=label.getBoundingClientRect(), b=button.getBoundingClientRect();
+          return a.right<=b.left && a.left>=0 && b.right<=innerWidth && b.bottom<=innerHeight &&
+            button.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+        }""")
+        png=page.screenshot(path=output/"custom-root-1120x700.png")
+        assert struct.unpack(">II",png[16:24])==(1120,700)
+        page.emulate_media(forced_colors="active")
+        assert remove.evaluate("el=>getComputedStyle(el).color!==getComputedStyle(el).backgroundColor")
+        added.locator("input").focus()
+        page.keyboard.press("Tab")
+        assert remove.evaluate("el=>document.activeElement===el")
+        assert remove.evaluate("el=>getComputedStyle(el).outlineStyle!=='none'")
+        page.emulate_media(forced_colors="none")
+        added.locator("input").uncheck()
+        page.locator('#native-roots input').evaluate_all("(els,path)=>els.find(el=>el.value===path).click()", str(custom.parent))
+        page.get_by_role("button", name="保存设置").click()
+        page.wait_for_function("()=>!state.activeJob && state.data.counts.files===0")
+        settings.click()
+        remove.click()
+        page.get_by_role("button", name="保存设置").click()
+        page.wait_for_function("()=>!state.activeJob && state.data.counts.files===1")
+        assert [i["path"] for i in api.page({"kind":"文件"},0)["items"]] == [str(sample)]
+        assert all(r["path"]!=str(custom) for r in api.index_settings()["roots"])
+        offline = custom.with_name("offline")
+        custom.rename(offline)
+        before = api.job()["id"]
+        connection_settings(page)
+        page.locator("#rebuild").click()
+        page.wait_for_function("()=>!state.activeJob && !requestingRefresh")
+        assert api.job()["id"] == before+1 and api.job()["status"] == "done"
+        assert [i["path"] for i in api.page({"kind":"文件"},0)["items"]] == [str(sample)]
+        offline.rename(custom)
+        # A recent out-of-scope file event must not postpone yesterday's full refresh.
+        with closing(api._catalog.connect()) as db, db:
+            db.execute("UPDATE meta SET value='2000-01-01T00:00:00Z' WHERE key='full_scan_time'")
+        api._library.sync_file_paths([base/"outside.txt"])
+        settings.click()
+        page.locator("#auto-refresh").check()
+        page.get_by_role("button", name="保存设置").click()
+        page.locator("#settings").wait_for(state="hidden")
+        before=api.job()["id"]
+        page.evaluate("loadSummary()")
+        page.clock.fast_forward(2 * 3_600_000)
+        page.evaluate("refreshIfDue()")
+        page.wait_for_function("()=>state.data.fullScanTime.slice(0,4)!=='2000' && !state.activeJob")
+        assert api.job()["automatic"] and api.job()["id"]==before+1
         assert not errors, errors
         page.close()
         print("PASS apps-only migration and saved checkbox selection, including custom directory", flush=True)
@@ -420,7 +471,7 @@ def audit(base, output):
 
         browser = pw.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
         print("Microsoft Edge", browser.version, flush=True)
-        audit_local_settings(browser, base / "native-settings")
+        audit_local_settings(browser, base / "native-settings", output)
         for instance in ("", "WorkIndex"):
             audit_cli_connection(browser, base / ("cli-" + (instance or "default")), output, instance)
         for field in ("preferences", "instance", "tool", "clear"):

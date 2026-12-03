@@ -9,6 +9,10 @@
   <style id="picker-style">
 #native-roots {display:grid;gap:4px;margin:8px 0}
 #native-roots label {display:flex;gap:8px;align-items:center;overflow-wrap:anywhere;padding:5px 0;color:var(--panel-text)}
+#native-roots .native-root-line {display:flex;align-items:center;gap:8px;min-width:0}
+#native-roots label {flex:1;min-width:0}
+#native-roots .remove-root {flex:none;background:#fffaf0;color:#443728;border:1px solid #77664e;border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit}
+#native-roots .remove-root:focus-visible {outline:2px solid currentColor;outline-offset:2px}
 #native-roots input {flex:none;accent-color:var(--panel-text)}
 #settings details summary {cursor:pointer}
 .project-path {color:var(--panel-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

@@ -49,6 +49,20 @@ class WorkspaceRouting(unittest.TestCase):
         self.assertEqual(self.org.undo(batch["id"])["undone"], 1)
         self.assertEqual(inbox.read_bytes(), b"source")
 
+    def test_batch_collision_preview_matches_published_bytes(self):
+        dest = self.archive / "文档"
+        dest.mkdir(parents=True)
+        (dest / "a.txt").write_bytes(b"existing")
+        for name in ("a.txt", "a (1).txt"):
+            (self.source / name).write_text(name)
+        group, = self.scan()
+        rows = self.org.detail(group["id"])
+        self.assertEqual(len({row["target"] for row in rows}), 2)
+        self.assertEqual(self.org.apply(group["id"], [r["id"] for r in rows])["done"], 2)
+        for row in rows:
+            self.assertEqual(Path(row["target"]).read_text(), row["name"])
+        self.assertEqual((dest / "a.txt").read_bytes(), b"existing")
+
     def test_pictures_and_archive_protection(self):
         pictures = self.base / "Pictures"
         pictures.mkdir()

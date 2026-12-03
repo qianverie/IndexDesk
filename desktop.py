@@ -240,6 +240,7 @@ class Desktop:
             "formats": formats,
             "roots": meta.get("roots", ""),
             "updated": local_date(meta["time"]) if meta.get("time") else "",
+            "fullScanTime": meta.get("full_scan_time", "" if mode == "native" else meta.get("catalog_time", "")),
             "catalogTime": meta.get("catalog_time", ""),
         }
 
@@ -885,6 +886,7 @@ class Desktop:
         offset = max(0,int(offset))
         limit = max(1,min(PAGE_SIZE,int(limit)))
         search = (self._catalog.native_search if self._catalog.metadata().get("index_mode") == "native"
+                  and (directory is not None or not self._everything_connected)
                   else self._source.search)
         if directory is not None:
             parent=self._disk_path(directory,access)
@@ -1062,7 +1064,8 @@ class Desktop:
     def organizer_workspace(self, source="desktop", days=0, grouping="project"):
         with self._organizer.lock:
             snap = self._organizer.scan(source_name=source, days=days, grouping=grouping)
-            groups = [{**group, "items":self._organizer.detail(group["id"])} for group in snap["proposals"]]
+            reserved = set()
+            groups = [{**group, "items":self._organizer.detail(group["id"], reserved)} for group in snap["proposals"]]
             return {**snap, "proposals":groups}
 
     def organizer_history(self):
@@ -1374,6 +1377,7 @@ class Desktop:
     def index_settings(self):
         meta = self._catalog.metadata()
         return {"roots": native_index.root_options(self._catalog.data)["roots"], "drives": drive_roots(),
+                "defaultRoots": [row["path"] for row in native_index.default_roots(self._catalog.data)],
                 "mode": meta.get("index_mode", "everything" if meta.get("time") else "none"),
                 "stats": json.loads(meta.get("native_stats", "{}"))}
 
@@ -1485,7 +1489,8 @@ class Desktop:
         except EverythingExportError:
             self._everything_connected = source.probe()
             raise
-        self._everything_connected = result == "everything" or (result == "cached" and rebuild_only and source.probe())
+        self._everything_connected = result == "everything" or (result == "cached" and rebuild_only
+                                                                 and meta.get("index_mode") != "native" and source.probe())
         snapshot = self._library.snapshot()[0] if result == "cached" else {}
         rebuilt = (result != "cached" or rebuild_only or snapshot.get("catalog_time") != meta.get("time")
                    or not snapshot.get("all_files"))

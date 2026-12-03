@@ -580,7 +580,7 @@ let settingsSession = 0;
 let settingsOpener = null, savingSettings = false, initialSettings = null;
 const settingsDialog = id("settings");
 
-let rootDraft=[], rootsSnapshot="[]";
+let fixedRoots=new Set(), rootDraft=[], rootsSnapshot="[]";
 function renderRootDraft(){
   id("native-roots").replaceChildren(...rootDraft.map(entry=>{
     const row=node("label"), check=document.createElement("input");
@@ -588,7 +588,20 @@ function renderRootDraft(){
     check.onchange=()=>{entry.enabled=check.checked;};
     row.title=entry.path;
     row.append(check,node("span",null,window.themeHost.core.friendlyPath(entry.path)));
-    return row;
+    const line=node("div","native-root-line");
+    line.append(row);
+    if(!fixedRoots.has(rootKey(entry.path))){
+      const remove=node("button","remove-root","移除");
+      remove.type="button";
+      remove.setAttribute("aria-label","移除 "+entry.path);
+      remove.onclick=()=>{
+        rootDraft=rootDraft.filter(other=>other!==entry);
+        renderRootDraft();
+        id("add-native-root").focus();
+      };
+      line.append(remove);
+    }
+    return line;
   }));
 }
 const rootKey=path=>path.replace(/[\\/]+$/,"").toLowerCase();
@@ -604,6 +617,7 @@ async function loadRootDraft(session){
   try{
     const config=await api().index_settings();
     if(session!==settingsSession || !settingsDialog.open)return;
+    fixedRoots=new Set([...(config.defaultRoots||[]),...config.drives].map(rootKey));
     for(const entry of config.roots)addRootChoice(entry.path,entry.enabled);
     for(const drive of config.drives)addRootChoice(drive,false);
     rootsSnapshot=JSON.stringify(rootDraft);renderRootDraft();
@@ -788,7 +802,7 @@ function refreshIfDue() {
   if (!state.data || state.activeJob || window.themeHost?.core.prefs().auto_refresh === false) return;
   const now = Date.now();
   const hour = 3600000;
-  const snapshot = Date.parse(state.data.catalogTime);
+  const snapshot = Date.parse(state.data.fullScanTime);
   if (now - lastAutoAttempt < hour || (Number.isFinite(snapshot) && now - snapshot < 24 * hour)) return;
   lastAutoAttempt = now;
   startRefresh(false, true);

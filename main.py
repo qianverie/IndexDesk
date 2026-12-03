@@ -41,7 +41,9 @@ def main():
         from native_index import index_writer, update_catalog
         from projects import Projects
         with index_writer(data):
-            update_catalog(catalog, source, print, options.rebuild_library)
+            update_catalog(catalog, source, print, options.rebuild_library,
+                           explicit_connection=options.es is not None or options.instance is not None,
+                           persist_connection=False)
             print(f"已载入 {library.rebuild(print):,} 项")
             projects = Projects(catalog)
             projects.scan()

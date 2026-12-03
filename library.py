@@ -2,6 +2,7 @@ import ctypes
 import csv
 import hashlib
 import json
+import logging
 import ntpath
 import os
 import re
@@ -678,6 +679,7 @@ class Library:
                 ("scope", "apps" if apps_only else "full"),
                 ("all_files", "1" if not apps_only else ""),
                 ("index_mode", "none" if apps_only else source_meta.get("index_mode", "everything")),
+                ("full_scan_time", source_meta.get("full_scan_time", "" if native else source_meta.get("time", ""))),
                 ("native_stats", source_meta.get("native_stats", "{}")),
                 ("native_selection", source_meta.get("native_selection", "[]")),
                 ("time", datetime.now(timezone.utc).isoformat(timespec="seconds")),
@@ -813,8 +815,14 @@ class Library:
                 db.execute("DELETE FROM entries WHERE key=?", (key,))
                 continue
             if S_ISREG(info.st_mode):
+                try:
+                    modified = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()
+                except (ValueError, OverflowError, OSError):
+                    db.execute("DELETE FROM entries WHERE key=?", (key,))
+                    logging.getLogger(__name__).warning("跳过修改时间无效的文件 %s", path)
+                    continue
                 entry = Entry(key,path.name,"文件",BROWSE_TYPES.get(ext, "其他"),ext,str(path),"",str(path),"整理收件箱",
-                              info.st_size,datetime.fromtimestamp(info.st_mtime,timezone.utc).isoformat())
+                              info.st_size,modified)
                 db.execute("DELETE FROM entries WHERE key=?", (key,))
                 self.insert(db,[entry.values()])
 

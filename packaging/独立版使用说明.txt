@@ -3,9 +3,9 @@ IndexDesk · Windows x64 独立版
 完整解压压缩包，打开 IndexDesk.exe。移动程序时请移动整个文件夹。
 运行需要 Windows 桌面系统和 Microsoft Edge WebView2 Runtime。Python 和应用依赖已随包提供。
 
-首次打开时，IndexDesk 会读取桌面和开始菜单中的应用。可以先输入名称或拼音，按回车打开应用。
+首次打开时，IndexDesk 会在后台读取本机文件和应用，识别项目。在索引设置中可勾选本地目录、添加其他目录或盘符。首页可以搜索文件、项目和应用。
 
-连接全盘文件库
+可选的 Everything 全盘索引
 1. 启动 Everything，等待它完成磁盘索引。
 2. 从 https://www.voidtools.com/downloads/ 获取 Everything 命令行工具，解压 es.exe。
 3. 在 IndexDesk 的「索引设置」里选择相应 Everything 实例和 es.exe，然后保存。

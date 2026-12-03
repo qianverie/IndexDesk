@@ -107,6 +107,51 @@ def overview_page(browser, base, api, rpc):
     return page, errors
 
 
+def connection_settings(page):
+    page.locator('.top [data-action="settings"]').click()
+    options = page.locator("#settings details")
+    if not options.evaluate("el => el.open"):
+        options.locator("summary").click()
+
+
+def audit_local_settings(browser, base):
+    base.mkdir()
+    custom = base / "isolated-inbox"
+    custom.mkdir()
+    sample = custom / "selected-source.py"
+    sample.touch()
+    with overview_fixture(base) as (api, _):
+        api._library.rebuild(lambda _: None, apps_only=True)
+        api._preferences.save({"auto_refresh": False})
+        api._window = Mock(native=None)
+        api._window.create_file_dialog.return_value = [str(custom)]
+        page, errors = overview_page(browser, base, api, lambda name, args: getattr(api, name)(*args))
+        page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
+        page.wait_for_function("()=>state.data?.indexMode==='native' && !state.activeJob")
+        assert api.page({"kind":"文件","text":"整理样本"}, 0)["count"] == 1
+        page.locator('[data-do="overview"]').click()
+        settings = page.locator('.top [data-action="settings"]')
+        settings.click()
+        roots = page.locator("#native-roots input")
+        roots.first.wait_for()
+        for checkbox in roots.all():
+            checkbox.uncheck()
+        page.locator("#add-native-root").click()
+        added = page.locator("#native-roots label").filter(has_text=custom.name)
+        added.wait_for()
+        assert added.locator("input").is_checked()
+        page.get_by_role("button", name="保存设置").click()
+        page.locator("#settings").wait_for(state="hidden")
+        page.wait_for_function("()=>!state.activeJob && state.data?.counts.files===1")
+        assert [i["path"] for i in api.page({"kind":"文件"}, 0)["items"]] == [str(sample)]
+        settings.click()
+        added.wait_for()
+        assert added.locator("input").is_checked() and page.locator("#native-roots input:checked").count() == 1
+        assert not errors, errors
+        page.close()
+        print("PASS apps-only migration and saved checkbox selection, including custom directory", flush=True)
+
+
 def audit_startup_save(browser, base, output):
     base.mkdir()
     with overview_fixture(base) as (api, _):
@@ -143,7 +188,7 @@ def audit_startup_save(browser, base, output):
         assert summaries == [([True], "", 1, True)] and page.evaluate("state.data === null")
         page.locator('[data-do="overview"]').click()
         settings = page.locator('.top [data-action="settings"]')
-        settings.click()
+        connection_settings(page)
         page.locator("#source").select_option(PORTABLE_INSTANCE)
         page.locator("#pick-index-tool").click()
         page.get_by_text(str(exe), exact=True).wait_for()
@@ -178,7 +223,7 @@ def audit_startup_save(browser, base, output):
         assert summaries == [([True], "", 1, True)]
         assert page.evaluate("[state.source,state.sourceRevision]") == [PORTABLE_INSTANCE, 2]
         assert page.evaluate("state.data === null")
-        settings.click()
+        connection_settings(page)
         assert page.locator("#source").input_value() == PORTABLE_INSTANCE
         assert page.locator("#index-tool").inner_text() == str(exe)
         assert json.loads(disk.read_text("utf8")) == expected_disk
@@ -223,7 +268,7 @@ def audit_partial_save(browser, base, output, field):
         assert calls["summary"] == [[True]] and page.evaluate("state.data === null")
         page.locator('[data-do="overview"]').click()
         settings = page.locator('.top [data-action="settings"]')
-        settings.click()
+        connection_settings(page)
         source = page.locator("#source")
         picker = page.locator("#pick-index-tool")
         tool = page.locator("#index-tool")
@@ -234,7 +279,7 @@ def audit_partial_save(browser, base, output, field):
             picker.click()
             page.wait_for_function("()=>!!releaseReply.pick_index_tool")
             page.locator("#settings [data-cancel-settings]").click()
-            settings.click()
+            connection_settings(page)
             page.evaluate("()=>releaseReply.pick_index_tool()")
             assert not page.evaluate("settingsDialog.preserveOnSummon()")
         if field == "preferences":
@@ -281,7 +326,7 @@ def audit_partial_save(browser, base, output, field):
             assert api.job()["status"] == "done"
             exports = [PORTABLE_INSTANCE, "(default)"] if field == "instance" else [PORTABLE_INSTANCE]
             assert export_log.read_text().splitlines() == exports
-        settings.click()
+        connection_settings(page)
         assert source.input_value() == expected["instance"] and tool.inner_text() == (expected["es"] or "自动查找")
         assert page.locator("#auto-refresh").is_checked() == (field != "preferences")
         page.screenshot(path=output / f"startup-{field}.png")
@@ -329,10 +374,10 @@ def audit_cli_connection(browser, base, output, instance):
         calls.clear()
         exe.with_name("offline").unlink()
         page.locator('[data-do="overview"]').click()
-        page.get_by_role("button", name="连接 Everything").click()
+        connection_settings(page)
         assert page.locator("#source").input_value() == instance
         assert page.locator("#index-tool").inner_text() == str(exe)
-        page.get_by_role("button", name="保存设置").click()
+        page.locator("#verify-index").click()
         page.wait_for_function("()=>!settingsDialog.open || !id('index-source-error').hidden")
         assert not page.locator("#settings").is_visible(), page.locator("#index-source-error").inner_text()
         page.wait_for_function("()=>state.data?.ready && !state.activeJob && !requestingRefresh")
@@ -355,7 +400,8 @@ def audit(base, output):
                "organizer_workspace","organizer_thumbnail","organizer_history","browse_locations","storage_volumes",
                "storage_groups","project_status","list_projects","sync_shortcuts","previews","related",
                "pick_index_tool","configure_index_source","launcher_items","asset_status","scan_projects",
-               "recent_project_visits","search_projects","asset_search","disk_search","chronology","daily_entries"}
+               "recent_project_visits","search_projects","asset_search","disk_search","chronology","daily_entries",
+               "index_settings"}
     with overview_fixture(base) as (api, _), sync_playwright() as pw:
         api._window = Mock(native=None)
         receipts, finished, refresh_args = [], [], []
@@ -371,6 +417,7 @@ def audit(base, output):
 
         browser = pw.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
         print("Microsoft Edge", browser.version, flush=True)
+        audit_local_settings(browser, base / "native-settings")
         for instance in ("", "WorkIndex"):
             audit_cli_connection(browser, base / ("cli-" + (instance or "default")), output, instance)
         for field in ("preferences", "instance", "tool", "clear"):
@@ -392,33 +439,28 @@ def audit(base, output):
         assert receipts[0]["automatic"]
         overview = page.locator('[data-do="overview"]')
         overview.click()
-        greeting = page.get_by_text("已发现 134 个应用", exact=True)
-        greeting.wait_for()
         grid = page.locator(".bento-overview")
-        assert api.page({"kind":"文件"}, 0)["count"] == 0
+        grid.locator('[data-home-count="apps"]').filter(has_text="134").wait_for()
+        assert api.page({"kind":"文件"}, 0)["count"] > 0
         refresh = page.locator('.top [data-action="refresh"]')
         for n in (2,3):
             refresh.click()
             done(n)
-        card = grid.locator(".first-library")
-        assert card.locator("p:visible").count() == 1
-        primary = card.get_by_role("button", name="打开文件整理台")
-        primary.click()
+        page.locator("[data-organizer-entry]").click()
         page.locator(".org-main .stage").wait_for()
         overview.click()
-        connect = grid.get_by_role("button", name="连接 Everything")
-        connect.click()
+        connection_settings(page)
         picker = page.locator("#pick-index-tool")
-        assert picker.evaluate("el=>el===document.activeElement")
-        save = page.get_by_role("button", name="保存设置")
+        assert picker.is_visible()
+        save = page.locator("#verify-index")
         save.click()
         error = page.locator("#index-source-error")
         error.wait_for()
         assert "es.exe" in error.inner_text() and page.get_by_role("alert").count()==1
         assert page.locator("#notice").is_hidden(), page.evaluate("redNotices")
         page.locator("#settings [data-cancel-settings]").click()
-        connect.click()
-        page.get_by_role("button", name="读取本机索引").click()
+        connection_settings(page)
+        page.locator("#rebuild").click()
         done(4)
         grid.locator(".app-tile i.has-image").first.wait_for()
         for w,h in [(1104,661),(1120,700),(960,600),(1280,800)]:
@@ -464,12 +506,12 @@ def audit(base, output):
         export_error = exe.with_name("export-error")
         export_error.touch()
         api._window.create_file_dialog.return_value = [str(exe)]
-        before = measure("no snapshot before toast", 1104, 661)
-        connect.click()
+        before = measure("native snapshot before toast", 1104, 661)
+        connection_settings(page)
         picker.click()
         page.get_by_text(str(exe), exact=True).wait_for()
         click_failure(save.click, 5)
-        assert measure("no snapshot with toast", 1104, 661) == before
+        assert measure("native snapshot with toast", 1104, 661) == before
         png = page.screenshot(path=output/"overview-1104x661-error.png")
         assert struct.unpack(">II", png[16:24]) == (1104,661) and toast.is_visible()
         places = grid.locator("[data-expand-places]")
@@ -478,15 +520,15 @@ def audit(base, output):
         places.click()
         assert places.get_attribute("aria-expanded") == "false"
         expire_toast()
-        before = measure("no snapshot before toast", 1120, 700)
+        before = measure("native snapshot before toast", 1120, 700)
         click_failure(refresh.click, 6)
-        assert measure("no snapshot with toast", 1120, 700) == before
+        assert measure("native snapshot with toast", 1120, 700) == before
         expire_toast()
         export_error.unlink()
 
         # Hold an already-read default summary and the reply to a committed save.
         # Deliver the timer RPC between that commit and the UI receiving its receipt.
-        connect.click()
+        connection_settings(page)
         page.locator("#source").select_option(PORTABLE_INSTANCE)
         page.evaluate("""()=>{holdNext.add('summary'); window.oldSummary=loadSummary();
             holdNext.add('configure_index_source');}""")
@@ -496,7 +538,7 @@ def audit(base, output):
         assert read_source_options(api._source.data) == {"instance":PORTABLE_INSTANCE,"es":str(exe)}
         assert page.evaluate("state.source") == ""
         with patch("desktop.save_source_options", side_effect=AssertionError("refresh wrote source settings")):
-            page.clock.fast_forward(3_600_001)
+            page.clock.fast_forward(24 * 3_600_000 + 60_000)
             page.wait_for_function("()=>state.activeJob===7")
             assert refresh_args[-1][:3] == ["",False,True] and receipts[-1]["source"] == PORTABLE_INSTANCE
             page.wait_for_function("()=>state.data.ready && state.source==='FileCatalog'")
@@ -537,7 +579,7 @@ def audit(base, output):
         overview.click()
         before = measure("history before toast", 1280, 800)
         offline.unlink()
-        connect.click()
+        connection_settings(page)
         def disconnect_after_verification():
             page.evaluate("holdNext.add('configure_index_source'); void 0")
             save.click()
@@ -550,7 +592,7 @@ def audit(base, output):
         assert measure("history with toast", 1280, 800) == before
         expire_toast()
         offline.unlink()
-        connect.click()
+        connection_settings(page)
         click_failure(save.click, 12)
         assert page.evaluate(summaries+".everythingConnected") and api.summary()["catalogTime"] == snapshot
         assert api.page({"kind":"文件", "text":"快照示例"},0)["count"]==1
@@ -573,6 +615,7 @@ if __name__ == "__main__":
             kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
             super().__init__(*args, **kwargs)
 
-    with tempfile.TemporaryDirectory(prefix="IndexDesk-overview-", dir=Path.home()/"Documents") as temp:
+    with tempfile.TemporaryDirectory(prefix="IndexDesk-overview-", dir=Path.home()/"Documents",
+                                     ignore_cleanup_errors=True) as temp:
         with patch("subprocess.Popen", HiddenProcess):
             audit(Path(temp), output)

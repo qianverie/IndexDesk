@@ -232,7 +232,12 @@ select option { color: var(--text); background: #262538; }
 #settings[slot="bento-settings"]{position:static;box-sizing:border-box;width:100%;max-width:none;height:100%;max-height:none;margin:0;overflow:hidden}
 #settings[slot="bento-settings"] form{height:100%;max-height:none}
 #settings[slot="bento-settings"] .settings-groups{flex:1}
-#settings[slot="bento-settings"] fieldset{background:var(--surface);padding:16px}
+body[data-theme="bento"] #settings{color:#211e19;background:#f5efe2;--panel-text:#211e19;--panel-muted:#514b42;--muted:#514b42}
+body[data-theme="bento"] #settings fieldset{background:#fffdf7;color:#211e19;border:2px solid #2d2922;border-radius:12px;padding:14px 16px}
+body[data-theme="bento"] #settings legend{background:#fffdf7}
+body[data-theme="bento"] #settings :is(output,summary,.dialog-label,.dialog-note){color:#514b42}
+body[data-theme="bento"] #settings .primary{background:#ffd23f;color:#211e19;border:2px solid #2d2922}
+@media(max-height:540px){#settings form{gap:6px}#settings[slot="bento-settings"]{padding:10px}}
 @media(max-width:720px){.settings-groups{grid-template-columns:minmax(0,1fr)}}
 .index-tool-actions { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
 #index-source-error { font-weight:600; overflow-wrap:anywhere; }

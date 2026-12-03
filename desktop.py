@@ -25,9 +25,10 @@ from organizer import Organizer
 from organizer_rules import project_roots
 from cleanup_volumes import BROWSER_SETTINGS, browser_program, recycle_usage
 from assets import AssetIndex
+import native_index
 from catalog import APP, PORTABLE_INSTANCE, Everything, EverythingExportError, EverythingUnavailable, drive_roots, local_date, read_source_options, save_source_options, size_text
 from library import (
-    APP_GROUPS, EXECUTABLES, FILE_GROUPS, FILE_TYPES, ORDER_BY, SCHEMA_VERSION, VIRTUAL_PREFIX,
+    APP_GROUPS, BROWSE_GROUPS, EXECUTABLES, FILE_GROUPS, FILE_TYPES, ORDER_BY, SCHEMA_VERSION, VIRTUAL_PREFIX,
     LibraryFilter, desktop_directories, format_extension, local_path, openable_types, search_input, shell_folder, windows_apps,
 )
 from thumbnails import FILE_RECALL_OR_OFFLINE, thumbnail
@@ -183,6 +184,7 @@ class Desktop:
         self._previews = ThreadPoolExecutor(max_workers=5, thread_name_prefix="previews")
         self._lock = threading.Lock()
         self._job = {"status": "idle", "message": "", "id": 0}
+        self._roots_pending = False
         self._preferences = Preferences(catalog.data)
         self._appearance = self._preferences.read()["theme"]
         self._chrome = WindowChrome()
@@ -200,7 +202,16 @@ class Desktop:
 
     def summary(self, check_connection=False):
         meta, groups, formats = self._library.snapshot()
-        if check_connection and meta.get("catalog_time"):
+        mode = meta.get("index_mode", "everything" if meta.get("catalog_time") else "none")
+        ready = meta.get("schema") == SCHEMA_VERSION and meta.get("scope") != "apps"
+        if ready and meta.get("catalog_time"):
+            ready = (bool(meta.get("all_files")) and
+                     meta["catalog_time"] == self._catalog.metadata().get("time"))
+            if ready and (self._catalog.data / "native-roots.json").is_file():
+                saved = native_index.root_options(self._catalog.data)
+                if saved["preferNative"]:
+                    ready = mode == "native" and saved["roots"] == json.loads(meta.get("native_selection", "[]"))
+        if check_connection and mode == "everything":
             with self._lock:
                 source = self._source
                 job_id = self._job["id"] if self._job["status"] != "running" else None
@@ -208,14 +219,23 @@ class Desktop:
             with self._lock:
                 if source is self._source and self._job["id"] == job_id:
                     self._everything_connected = connected
+        for app in self._library.find(self._preferences.read().get("hidden_apps", [])).values():
+            label = (app.kind, app.category)
+            if app.kind == "应用" and groups.get(label):
+                groups[label] -= 1
         with self._lock:
             source_info = self._source_info()
         return {
-            "ready": meta.get("schema") == SCHEMA_VERSION and meta.get("scope") != "apps",
+            "ready": ready,
             "appsReady": meta.get("schema") == SCHEMA_VERSION,
+            "indexMode": mode,
+            "counts": {"files": sum(n for (kind, _), n in groups.items() if kind == "文件"),
+                       "apps": sum(n for (kind, _), n in groups.items() if kind == "应用"),
+                       "projects": self._projects.count()},
+            "nativeStats": json.loads(meta.get("native_stats", "{}")),
             **source_info,
             "groups": [{"kind": kind, "name": category, "count": groups.get((kind, category), 0)}
-                       for kind, categories in (("文件", FILE_GROUPS), ("应用", APP_GROUPS))
+                       for kind, categories in (("文件", BROWSE_GROUPS), ("应用", APP_GROUPS))
                        for category in categories],
             "formats": formats,
             "roots": meta.get("roots", ""),
@@ -231,7 +251,7 @@ class Desktop:
         kind = values.get("kind", "")
         category = values.get("category", "")
         order = values.get("order", "最近修改")
-        categories = tuple((*FILE_GROUPS, *APP_GROUPS, "应用"))
+        categories = tuple((*BROWSE_GROUPS, *APP_GROUPS, "应用"))
         relevance = values.get("launcherRank") is True or values.get("typeFirst") is True
         text = search_input(values.get("text", ""),400)
         preferred, desktops = (), ()
@@ -241,12 +261,13 @@ class Desktop:
                                             if key.startswith(("shortcut:","app:"))))
             desktops = tuple(desktop_directories(self._catalog.data))
         filters = LibraryFilter(kind if kind in {"文件", "应用"} else "",
-                             category if category in FILE_GROUPS or category in APP_GROUPS else "",
+                             category if category in BROWSE_GROUPS or category in APP_GROUPS else "",
                              str(values.get("extension", ""))[:20], text,
                              order if order in ORDER_BY else "最近修改",
                              self._boundary(values.get("dateFrom")), self._boundary(values.get("dateUntil")),
                              tuple(name for name in values.get("hidden", []) if name in categories)[:len(categories)],
-                             str(values.get("folder", ""))[:2048], self._keys(values.get("keys", [])),
+                             str(values.get("folder", "")).replace("/", "\\")[:32767], self._keys(values.get("keys", [])),
+                             file_type=values.get("fileType", ""),
                              desktop_prefixes=tuple(str(path).lower().rstrip("\\") + "\\"
                                                     for path in desktop_directories(self._catalog.data))
                              if values.get("desktopOnly") is True else (),
@@ -385,7 +406,7 @@ class Desktop:
         return self._preferences.read()
 
     def sync_shortcuts(self):
-        changed = self._library.sync_shortcuts(self._source)
+        changed = self._library.sync_shortcuts(self._source if self._everything_connected else None)
         if changed:
             preview_for.cache_clear()
         return changed
@@ -863,15 +884,17 @@ class Desktop:
     def disk_search(self, text, offset=0, limit=PAGE_SIZE, exact_path=False, directory=None, access=None):
         offset = max(0,int(offset))
         limit = max(1,min(PAGE_SIZE,int(limit)))
+        search = (self._catalog.native_search if self._catalog.metadata().get("index_mode") == "native"
+                  else self._source.search)
         if directory is not None:
             parent=self._disk_path(directory,access)
             if not Path(parent).is_dir():
                 raise ValueError("目录已移动或当前不可用。")
-            rows,more=self._source.search(str(text)[:240],offset,limit,parent=parent)
+            rows,more=search(str(text)[:240],offset,limit,parent=parent)
         elif exact_path is True:
-            rows, more = self._source.search(str(text),offset,1,exact_path=True)
+            rows, more = search(str(text),offset,1,exact_path=True)
         else:
-            rows, more = self._source.search(str(text)[:240],offset,limit)
+            rows, more = search(str(text)[:240],offset,limit)
         items = self._disk_results(rows)
         return {"items":items,"nextOffset":offset+limit if more else None}
 
@@ -1036,9 +1059,9 @@ class Desktop:
     def organizer_scan(self, duplicates=False):
         return self._organizer.scan(duplicates is True)
 
-    def organizer_workspace(self, source="desktop", days=0):
+    def organizer_workspace(self, source="desktop", days=0, grouping="project"):
         with self._organizer.lock:
-            snap = self._organizer.scan(source_name=source, days=days)
+            snap = self._organizer.scan(source_name=source, days=days, grouping=grouping)
             groups = [{**group, "items":self._organizer.detail(group["id"])} for group in snap["proposals"]]
             return {**snap, "proposals":groups}
 
@@ -1048,9 +1071,15 @@ class Desktop:
     def organizer_execute(self, selection, recycle_groups=()):
         return self._organizer_index(self._organizer.apply_selection(selection, recycle_groups))
 
-    def organizer_open_destination(self, group=None):
+    def organizer_open_destination(self, group=None, batch=None):
         with self._organizer.lock:
-            value = self._organizer.proposals[group]["dest"] if group else self._organizer.config()["archive"]
+            if batch:
+                record = next((r for r in self._organizer.history() if r["id"] == batch), None)
+                if not record or group not in record["destinations"]:
+                    raise ValueError("此归档位置已失效")
+                value = group
+            else:
+                value = self._organizer.proposals[group]["dest"] if group else self._organizer.config()["archive"]
             folder = Path(value)
             from organizer_fs import safe_directory
             safe_directory(folder)
@@ -1342,6 +1371,25 @@ class Desktop:
         with self._lock:
             return dict(self._job)
 
+    def index_settings(self):
+        meta = self._catalog.metadata()
+        return {"roots": native_index.root_options(self._catalog.data)["roots"], "drives": drive_roots(),
+                "mode": meta.get("index_mode", "everything" if meta.get("time") else "none"),
+                "stats": json.loads(meta.get("native_stats", "{}"))}
+
+    def pick_index_root(self):
+        import webview
+        folders = self._window.create_file_dialog(webview.FileDialog.FOLDER, allow_multiple=False)
+        return (folders if isinstance(folders, str) else folders[0]) if folders else None
+
+    def save_index_roots(self, roots):
+        with self._lock:
+            native_index.save_roots(self._catalog.data, roots)
+            if self._job["status"] == "running":
+                self._roots_pending = True
+                return dict(self._job)
+        return self.refresh("")
+
     def pick_index_tool(self):
         import webview
         files = self._window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=False,
@@ -1408,49 +1456,48 @@ class Desktop:
             self._job["message"] = message
 
     def _refresh(self, source, rebuild_only, explicit_connection=False):
+        while True:
+            try:
+                with native_index.index_writer(self._catalog.data):
+                    message = self._refresh_once(source, rebuild_only, explicit_connection)
+                result = dict(status="done", appsReady=True, message=message)
+            except Exception as error:
+                result = dict(status="error", message=str(error))
+            with self._lock:
+                if not self._roots_pending:
+                    self._job.update(result)
+                    return
+                self._roots_pending = False
+                rebuild_only = explicit_connection = False
+
+    def _refresh_once(self, source, rebuild_only, explicit_connection):
+        meta = self._catalog.metadata()
+        has_snapshot = bool(meta.get("time"))
+        if not has_snapshot and not self.summary()["appsReady"]:
+            self._library.rebuild(self._progress, apps_only=True)
+            with self._lock:
+                self._job["appsReady"] = True
         try:
-            with closing(self._catalog.connect()) as db:
-                has_snapshot = db.execute("SELECT 1 FROM meta WHERE key='time'").fetchone()
-            if not has_snapshot:
-                if self.summary()["appsReady"]:
-                    self._library.sync_shortcuts(force=True)
-                else:
-                    self._library.rebuild(self._progress, apps_only=True)
-                with self._lock:
-                    self._job["appsReady"] = True
-            exported = False
-            if not rebuild_only or not has_snapshot:
-                try:
-                    if not source.has_tool():
-                        raise EverythingUnavailable("找不到索引工具 es.exe。请在索引设置中选择 es.exe。")
-                    self._catalog.refresh(source, self._progress)
-                except EverythingUnavailable:
-                    self._everything_connected = False
-                    if explicit_connection:
-                        raise
-                except EverythingExportError:
-                    self._everything_connected = source.probe()
-                    raise
-                else:
-                    self._everything_connected = exported = True
-            else:
-                self._everything_connected = source.probe()
-            rebuilt = exported or (has_snapshot and (rebuild_only or not self.summary()["ready"]))
-            if rebuilt:
-                self._library.rebuild(self._progress)
-            elif has_snapshot:
-                self._library.sync_shortcuts(force=True)
-            preview_for.cache_clear()
-            media_artwork.cache_clear()
-            project_image_bytes.cache_clear()
-            if rebuilt:
-                self.scan_projects(after_refresh=True)
-        except Exception as error:
-            with self._lock:
-                self._job.update(status="error", message=str(error))
+            result = native_index.update_catalog(self._catalog, source, self._progress, rebuild_only, explicit_connection)
+        except EverythingUnavailable:
+            self._everything_connected = False
+            raise
+        except EverythingExportError:
+            self._everything_connected = source.probe()
+            raise
+        self._everything_connected = result == "everything" or (result == "cached" and rebuild_only and source.probe())
+        snapshot = self._library.snapshot()[0] if result == "cached" else {}
+        rebuilt = (result != "cached" or rebuild_only or snapshot.get("catalog_time") != meta.get("time")
+                   or not snapshot.get("all_files"))
+        if rebuilt:
+            self._library.rebuild(self._progress)
+            self.scan_projects(after_refresh=True)
         else:
-            with self._lock:
-                self._job.update(status="done", appsReady=True, message="文件库已更新" if rebuilt else "本机应用已更新")
+            self._library.sync_shortcuts(force=True)
+        preview_for.cache_clear()
+        media_artwork.cache_clear()
+        project_image_bytes.cache_clear()
+        return "文件库已更新" if rebuilt else "保留已有文件快照，本机应用已更新"
 
     def _style_window(self):
         form = self._window.native
@@ -1558,6 +1605,7 @@ class Desktop:
         self._window.expose(self.bento_shell_action,self.bento_project_action,self.bento_archived_projects,self.bento_hidden_apps)
         self._window.expose(self.bento_library_mutation_access,self.bento_restore_search)
         self._window.expose(self.disk_search,self.disk_file_action,self.pick_index_tool,self.configure_index_source)
+        self._window.expose(self.index_settings, self.pick_index_root, self.save_index_roots)
         self._window.expose(self.asset_status,self.scan_assets,self.asset_search,self.asset_preview)
         if background:
             self._window.events.before_show += lambda: self._chrome.guard_activation(

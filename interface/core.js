@@ -114,6 +114,10 @@
     const result = state.result;
     return result?.count ? `${number.format(result.page+1)} / ${number.format(Math.ceil(result.count/result.pageSize))}` : "–";
   }
+  function friendlyPath(value) {
+    return String(value||"").replace(/^[A-Z]:[\\/]Users[\\/][^\\/]+[\\/](?:OneDrive[^\\/]*[\\/])?(Desktop|Documents|Downloads|Pictures|Music|Videos)(?=[\\/]|$)/i,
+      (_,name)=>({desktop:"桌面",documents:"文档",downloads:"下载",pictures:"图片",music:"音乐",videos:"视频"})[name.toLowerCase()]);
+  }
   function rangeOptions() {
     return {"":"全部时间",today:"今天",week:"本周",month:"本月",last30:"近 30 天"};
   }
@@ -465,7 +469,7 @@
   }
   const core = {
     state, api, safe, systemMatches, systemPages:()=>systemPages, showSystemPages, openSystemPage, icon:glyphHTML, iconFor, kindOf, colorOf, colors, files, programs, total, sizeText, shortDate,
-    localDay, moveDay, form, opts, formatChoices, rangeOptions, range, choose, search, request, restoreBrowse, resultLabel, turn,
+    localDay, moveDay, friendlyPath, form, opts, formatChoices, rangeOptions, range, choose, search, request, restoreBrowse, resultLabel, turn,
     currentFilter, firstSearchMatch, bindImage, preview, bindEntry, focusEntry, select:selectItem, act, buttons:buttonAction,
     dialog, stripe, report, notify, prefs:() => preference, remember, viewFilters:() => hostApi.filters,
     render(key) { hostApi.event(key); },

@@ -8,7 +8,7 @@ window.themeHost.register("bento",(root,c)=>{
   let projectSearchGeneration=0, searchScope="library", diskTimer, diskQuery, assetTimer, assetRevision, assetPreview;
   let diskPeek, launchRequest, activeLocation=null, recentFeed=null;
   let cleanupPanel=null,cleanupController=null;
-  let organizerHome=window.themeHost.bentoHomeMode!=="overview";
+  let organizerHome=window.themeHost.bentoHomeMode==="organizer";
   const scoped=()=>searchScope!=="library";
   const foldPath=value=>value.replace(/^"(.+)"$/,"$1").replaceAll("\\","/").toLowerCase();
   const isDrivePath=value=>/^[a-z]:\//.test(foldPath(value));
@@ -18,8 +18,8 @@ window.themeHost.register("bento",(root,c)=>{
   const title=(ic,label,tail="")=>`<h3>${c.icon(ic)}${label}${tail}</h3>`;
   const coverPalette=Object.entries(c.colors).map(([kind,fill])=>
     `.bento-cover[data-cover-kind="${CSS.escape(kind)}"]{--art-fill:${fill};--art-paper:color-mix(in srgb,${fill} 38%,#fffdfa)}`).join("\n");
-  root.innerHTML=`<style>${coverPalette}</style><header class="top"><div class="logo"><i>${c.icon("grid")}</i>文件库!</div>
-    <nav class="tabs" aria-label="主导航">${["首页","文件","应用","项目"].map(x=>`<button data-tab="${x}"><span>${x}</span></button>`).join("")}</nav><div class="sp"></div>
+  root.innerHTML=`<style>${coverPalette}</style><header class="top"><div class="logo"><i>${c.icon("grid")}</i>IndexDesk</div>
+    <nav class="tabs" aria-label="主导航">${["首页","文件","应用","项目","整理"].map(x=>`<button data-tab="${x}" ${x==="整理"?"data-organizer-entry":""}><span>${x}</span></button>`).join("")}</nav><div class="sp"></div>
     <button class="btn" data-action="export">${c.icon("download")}<span>导出</span></button><button class="btn" data-action="refresh">${c.icon("refresh")}<span data-refresh-label>更新索引</span></button>
     <button class="btn icon-only" data-action="theme" title="切换视图" aria-label="切换视图">${c.icon("appearance")}</button>
     <button class="btn icon-only" data-action="settings" title="设置" aria-label="设置">${c.icon("settings")}</button></header>
@@ -37,9 +37,12 @@ window.themeHost.register("bento",(root,c)=>{
       <section class="first-library" data-first-library hidden aria-labelledby="first-library-title">
         <div class="library-connection"><h2 id="first-library-title"><span class="scope-emblem" aria-hidden="true">${c.icon("folder")}</span>本机文件整理</h2>
         <p data-index-availability></p>
-        <div><button class="btn y" data-open-organizer>打开文件整理台</button><button class="btn" data-action="connect-index">连接 Everything</button></div></div>
+        <div><button class="btn y" data-open-organizer>打开文件整理台</button><button class="btn" data-action="connect-index">设置索引范围</button></div></div>
       </section>
-      <section class="t search"><div class="hero-top"><div><h2 data-salute></h2><small data-greeting></small></div><div data-hero-scope></div></div><div data-hero-input></div><div>
+      <section class="t search"><div class="hero-top"><div><h2 data-salute></h2><small data-greeting></small><div class="home-counts">
+        <button data-view="文件">文件 <b data-home-count="files">—</b></button>
+        <button data-view="应用">应用 <b data-home-count="apps">—</b></button>
+        <button data-view="项目">项目 <b data-home-count="projects">—</b></button></div></div><div data-hero-scope></div></div><div data-hero-input></div><div>
       <div class="sug" data-index-tips>${[["week","本周的图片"],["png","PNG 图片"],["video","最近的视频"],["documents","本周修改的文档"]].map(([key,label])=>`<button data-suggest="${key}"><span>${label}</span></button>`).join("")}</div>
       <div class="sug" data-app-tips hidden><button data-view="应用"><span>全部应用</span></button><button data-view="桌面"><span>桌面快捷方式</span></button></div></div><div data-history-tools hidden></div></section>
       <section class="t home-shortcuts">${title("folder","常用位置",more("系统入口","data-all-shortcuts"))}
@@ -67,7 +70,8 @@ window.themeHost.register("bento",(root,c)=>{
     </main><main class="bento-browser" data-browser hidden><div class="bento-controls">
       <button type="button" class="btn" data-history-back>返回</button><span data-location-label aria-label="当前位置"></span>
       <button type="button" class="btn" data-open-location hidden>在资源管理器中打开</button>
-      <select data-category aria-label="分类"></select><select data-format aria-label="格式"></select><select data-range aria-label="修改时间"></select><select data-order aria-label="排序"></select>
+      <select data-category aria-label="分类"></select><select data-file-type aria-label="文件类型"></select>
+      <select data-file-directory aria-label="所在目录"></select><select data-format aria-label="格式"></select><select data-range aria-label="修改时间"></select><select data-order aria-label="排序"></select>
       <div class="mode-switch" aria-label="文件排列"><button type="button" data-mode="grid">网格</button><button type="button" data-mode="compact">紧凑列表</button></div><button type="button" class="btn" data-thumbs aria-pressed="true">缩略图</button><button type="button" class="btn" data-restore-apps hidden>已隐藏应用</button><button type="button" class="btn" data-asset-scan hidden>继续识别</button><div data-filter-chips hidden aria-label="当前筛选"></div></div>
       <div class="bento-results"><div class="bento-search-matches">
         <div class="bento-project-matches" data-project-matches hidden></div>
@@ -86,6 +90,7 @@ window.themeHost.register("bento",(root,c)=>{
       <header class="bento-project-heading"><button type="button" class="btn" data-history-back>返回</button><h2>空间清理</h2></header>
       <slot name="bento-cleanup"></slot><aside class="clean-timeline"><h3>文件时间线</h3><div data-clean-timeline></div></aside>
     </main><div class="bento-selection" data-selection hidden></div>`;
+  const knownFolders=new Set();
   const searchMatches=$(".bento-search-matches");
   const results=$(".bento-results");
   const searchField=$("[data-search]");
@@ -210,7 +215,7 @@ window.themeHost.register("bento",(root,c)=>{
     const settingsButton=$('.top [data-action="settings"]');
     if(settingsActive)settingsButton.setAttribute("aria-current","page");
     else settingsButton.removeAttribute("aria-current");
-    const section=settingsActive?"":projectsOpen?"项目":home?"首页":scoped()?"":s.view.kind;
+    const section=settingsActive?"":projectsOpen?"项目":home?(organizerHome?"整理":"首页"):scoped()?"":s.view.kind;
     for(const button of root.querySelectorAll(".tabs [data-tab]")){
       const active=button.dataset.tab===section;
       button.firstElementChild.classList.toggle("on",active);
@@ -226,18 +231,19 @@ window.themeHost.register("bento",(root,c)=>{
     const wasEditing=root.getRootNode().activeElement===searchField;
     const showOrganizer=home&&!projectsOpen&&organizerHome;
     organizer.show(showOrganizer);
-    organizerEntry.hidden=showOrganizer;
     $("[data-home]").hidden=projectsOpen||!home||showOrganizer;
     root.getRootNode().host.toggleAttribute("data-overview", !$("[data-home]").hidden);
+    const native=s.data?.indexMode==="native";
+    scopeControl.querySelector('[data-scope="disk"]').hidden=native;
     const setup=s.data?.ready===false;
-    const historyOnly=s.data?.ready && s.data.everythingConnected===false;
+    const historyOnly=s.data?.ready && s.data.indexMode!=="native" && s.data.everythingConnected===false;
     const setupCard=$("[data-first-library]"), historyTools=$("[data-history-tools]");
     setupCard.hidden=!setup;
     historyTools.hidden=!historyOnly;
     const connection=$(".library-connection"), connectionHost=historyOnly?historyTools:setupCard;
     if(connection.parentElement!==connectionHost)connectionHost.append(connection);
     $("[data-index-availability]").textContent=setup
-      ?(s.data.everythingConnected?"Everything 已连接，尚未生成文件快照。":"桌面和下载目录可直接整理。全盘搜索尚未连接 Everything。")
+      ?"正在准备本地文件索引。可在设置中选择目录和磁盘。"
       :"Everything 暂未连接。文件搜索使用历史快照，本机目录仍可整理。";
     const inHero=home&&!projectsOpen&&!showOrganizer;
     globalSearch.hidden=inHero;
@@ -255,8 +261,8 @@ window.themeHost.register("bento",(root,c)=>{
     enhance.navigation();
     $("[data-app-tips]").hidden=!setup;
     $("[data-index-tips]").hidden=setup;
-    searchField.placeholder=setup?"搜索应用名称或拼音":"搜索应用、文件、项目或路径";
-    searchField.setAttribute("aria-label",setup?"搜索本机应用":"搜索本机文件库");
+    searchField.placeholder="搜索应用、文件、项目或路径";
+    searchField.setAttribute("aria-label","搜索应用、文件、项目或路径");
     const cleaning=searchScope==="cleanup";
     $("[data-browser]").hidden=projectsOpen||home||cleaning;
     $("[data-clean-page]").hidden=!cleaning;
@@ -281,8 +287,30 @@ window.themeHost.register("bento",(root,c)=>{
     searchField.placeholder=activeLocation?"在"+activeLocation.name+"中查找":content?"输入截图或录屏里出现过的文字":
       searchScope==="disk"?"实时查找文件名、目录或完整路径":searchField.placeholder;
     const summary=$("[data-greeting]");
-    summary.textContent=setup?(s.data.appsReady?"已发现 "+fmt(c.total())+" 个应用":"正在读取本机应用…"):"文件库 "+fmt(c.total())+" 项";
-    summary.title="收录常用文件格式和可启动应用，跳过系统、缓存和依赖目录。";
+    summary.textContent=s.data?.indexMode==="native"?"本地文件索引":setup?"正在更新文件库":"文件库概览";
+    const counts=s.data?.counts;
+    for(const el of root.querySelectorAll("[data-home-count]")){
+      const n=counts?.[el.dataset.homeCount];
+      if(n!==undefined)el.textContent=fmt(n);
+    }
+    const filePage=!scoped() && !home && !projectsOpen && s.view.kind==="文件";
+    $("[data-category]").hidden=scoped()||filePage;
+    $("[data-file-type]").hidden=$("[data-file-directory]").hidden=!filePage;
+    if(filePage){
+      const choices={"":"全部类型",screenshots:"截图","文档":"文档","压缩文件":"压缩包","安装包":"安装包",media:"音视频","代码":"代码"};
+      for(const group of c.files())choices[group.name]??=group.name;
+      c.opts(root,"[data-file-type]",choices,extra.fileType||s.view.category);
+      const folders={"":"全部目录"};
+      for(const entry of (s.data?.nativeStats?.roots||[])){
+        const path=typeof entry==="string"?entry:entry.path;
+        if(path && entry.enabled!==false)folders[path]=c.friendlyPath(path);
+      }
+      for(const place of knownLocations)if(place.path)folders[place.path]=place.name;
+      for(const path of knownFolders)folders[path]=c.friendlyPath(path);
+      if(extra.folder)folders[extra.folder]=c.friendlyPath(extra.folder);
+      folders.__choose="选择其他目录…";
+      c.opts(root,"[data-file-directory]",folders,extra.folder||"");
+    }
     const cats=s.view.kind==="应用"?{"应用|":"所有应用","desktop":"桌面快捷方式"}:s.view.kind==="文件"?{"文件|":"所有文件"}:{"":"全部内容","文件|":"所有文件","应用|":"所有应用"};
     for(const group of s.data?.groups || [])if(!s.view.kind || s.view.kind===group.kind)cats[group.kind+"|"+group.name]=group.name;
     c.opts(root,"[data-category]",cats,extra.desktopOnly?"desktop":s.view.kind?s.view.kind+"|"+s.view.category:"");
@@ -593,7 +621,7 @@ window.themeHost.register("bento",(root,c)=>{
   let homeLayout=null;
   let expandedLauncher=false;
   const launcherEvents=new AbortController();
-  const compactLauncher=matchMedia("(min-width:900px) and (max-height:620px)");
+  const compactLauncher=matchMedia("(min-width:780px) and (max-height:720px)");
   const drawLauncher=renderAfterPointerRelease($("[data-apps]"),renderLauncher,()=>home,launcherEvents.signal);
   compactLauncher.addEventListener("change",drawLauncher,{signal:launcherEvents.signal});
   $("[data-expand-apps]").onclick=()=>{expandedLauncher=!expandedLauncher;drawLauncher();};
@@ -621,7 +649,7 @@ window.themeHost.register("bento",(root,c)=>{
     const focusKey=focused?.closest("[data-launch-entry]")?.dataset.launchEntry;
     const moreApps=$("[data-expand-apps]");
     const focusMore=root.getRootNode().activeElement===moreApps;
-    const limit=compactLauncher.matches && !$("[data-first-library]").hidden ? 5 : 9;
+    const limit=compactLauncher.matches ? 5 : 9;
     moreApps.hidden=entries.length<=limit;
     if(moreApps.hidden)expandedLauncher=false;
     moreApps.setAttribute("aria-expanded",String(expandedLauncher));
@@ -755,6 +783,7 @@ window.themeHost.register("bento",(root,c)=>{
         const projects=await c.api().list_projects();
         if(ticket!==projectStatusVersion || !root.isConnected)return;
         count.textContent=fmt(projects.length);
+        $("[data-home-count=projects]").textContent=fmt(projects.length);
       }
       if(running && root.isConnected)projectTimer=setTimeout(updateProjectCount,900);
     }catch(error){if(root.isConnected)c.report(error);}
@@ -771,11 +800,8 @@ window.themeHost.register("bento",(root,c)=>{
     }).catch(c.report);
   }
   function galleryContext(item){
-    if(item.workTitle)return item.name+" · "+item.workProject;
-    if(item.projectNames?.length)return "项目 · "+item.projectNames.join("、");
     if(item.kind==="应用") return item.category;
-    const parts=item.path.replaceAll("\\","/").split("/");
-    return parts.at(-2) || item.category;
+    return c.friendlyPath(item.path.replace(/[\\/][^\\/]+$/,""));
   }
   function resultPinned(item,source){
     if(item.kind==="应用")return c.prefs().pinned.includes(item.key);
@@ -1003,7 +1029,7 @@ window.themeHost.register("bento",(root,c)=>{
     selection();
     $("[data-disk-items]").replaceChildren();
     $("[data-disk-items]").scrollTop=0;
-    const cue=searchScope==="content"?"输入画面里的文字 · 至少两个字符":"输入至少两个字符 · Everything 实时索引";
+    const cue=searchScope==="content"?"输入画面里的文字 · 至少两个字符":"输入至少两个字符 · 搜索文件名或路径";
     $("[data-disk-status]").textContent=text.length<2?cue:"正在搜索…";
     if(activeLocation){
       $("[data-disk-status]").textContent="正在读取目录…";
@@ -1176,7 +1202,7 @@ window.themeHost.register("bento",(root,c)=>{
         else showSearchNotice(searchScope==="content"?"没有找到含这段文字的画面":"没有找到匹配的文件或文件夹",
           "可以缩短关键词后再试。",query,"清空搜索",()=>enterScopeQuery(""));
       }
-      const engine=searchScope==="content"?"本地画面文字":"Everything";
+      const engine=searchScope==="content"?"本地画面文字":s.data?.indexMode==="native"?"本地文件索引":"Everything";
       $("[data-disk-status]").textContent=fmt(query.paths.size)+" 项 · "+engine+(query.next!==null?" · 下滚继续":"");
       requestAnimationFrame(checkDiskEnd);
       if(query.openWhenReady){
@@ -1233,7 +1259,7 @@ window.themeHost.register("bento",(root,c)=>{
     const focus=cleanupPanel?.contains(document.activeElement)?document.activeElement:root.getRootNode().activeElement;
     const scopePage=scoped() && diskQuery && !diskQuery.busy && (diskQuery.next!==0 || diskQuery.selected)
       ? {nodes:[...box.childNodes],query:diskQuery,dismissed,status:$("[data-disk-status]").textContent}:null;
-    history.push({reason,home,scope:searchScope,location:activeLocation,recent:recentFeed,project:projectsOpen?window.projectView.location(memberKey):null,
+    history.push({reason,home,organizerHome,scope:searchScope,location:activeLocation,recent:recentFeed,project:projectsOpen?window.projectView.location(memberKey):null,
       view:{...s.view},filters:{...s.filters},extra:{...extra},page,throughPage,scroll:box.scrollTop,
       selectedKey:selected?.key,selectedPage:selectedIndex<0?offscreenPages.get(selected):pageAt(selectedIndex),dismissed,
       anchor:browsing?anchor?.dataset.item:null,recentAnchor:recent?anchor:null,offset:anchor?anchor.getBoundingClientRect().top-bounds.top:0,
@@ -1252,7 +1278,7 @@ window.themeHost.register("bento",(root,c)=>{
     recentFeed?.observer?.disconnect();recentFeed=null;
     clearTimeout(diskTimer);clearTimeout(assetTimer);clearMatches();launchRequest=null;diskQuery=null;
     if(projectsOpen)window.projectView.detach($("[data-projects]"));
-    projectsOpen=Boolean(to.project);home=to.home;searchScope=to.scope;activeLocation=to.location;homeLayout=null;
+    projectsOpen=Boolean(to.project);home=to.home;organizerHome=to.organizerHome;searchScope=to.scope;activeLocation=to.location;homeLayout=null;
     searchField.value=to.text;
     const current=JSON.stringify({...to.filters,kind:to.view.kind,category:to.view.category,...to.extra});
     if(s.querySignature!==current || JSON.stringify(c.currentFilter())!==current ||
@@ -1359,12 +1385,24 @@ window.themeHost.register("bento",(root,c)=>{
   function view(name,project,record=true,location=null,memberKey){
     if(organizer.busy()){c.notify("正在处理整理批次，请等本批完成。");return;}
     if(cleanupController?.busy()){c.notify("正在处理所选文件，完成后可离开清理页。");return;}
+    const nativeDisk=name==="全盘" && s.data?.indexMode==="native";
+    if(name==="整理" || name==="首页"){
+      organizerHome=name==="整理";
+      window.themeHost.bentoHomeMode=organizerHome?"organizer":"overview";
+      name="首页";
+    }
     ++navigationRevision;
     if(record){
       if(name==="首页")history.length=0;
       else if(!(name==="项目" && projectsOpen))saveLocation("page",memberKey);
     }
     enhance.closeSurfaces();
+    delete extra.fileType;
+    delete extra.folder;
+    if(nativeDisk){
+      name="文件";
+      if(location?.path){extra.folder=location.path;knownFolders.add(location.path);}
+    }
     activeLocation=location;
     recentFeed?.observer?.disconnect();recentFeed=null;
     homeLayout=null;
@@ -1428,7 +1466,7 @@ window.themeHost.register("bento",(root,c)=>{
       c.search("",0);c.choose();draw();
     }else if(name==="桌面")c.choose("应用","","桌面快捷方式");
     else if(name==="应用") c.choose("应用");
-    else if(name==="文件")c.choose("文件");
+    else if(name==="文件"){searchField.value="";s.filters.text="";c.choose("文件");}
     else if(types.includes(name))c.choose("文件",name);
     else c.choose();
     c.select(null);
@@ -1446,7 +1484,7 @@ window.themeHost.register("bento",(root,c)=>{
     return ticket.results;
   }
   async function showDiskPeek(query,active){
-    if(query.length<2||s.items.length>=5&&!foldPath(query).includes("/"))return;
+    if(s.data?.indexMode==="native" || query.length<2||s.items.length>=5&&!foldPath(query).includes("/"))return;
     await new Promise(resolve=>setTimeout(resolve,150));
     if(!active())return;
     let items,exact=false;
@@ -1489,7 +1527,7 @@ window.themeHost.register("bento",(root,c)=>{
     panel.hidden=$("[data-disk-peek]").hidden=true;
     if(!query || s.view.kind || projectsOpen || scoped()){markPrimary();return;}
     panel.replaceChildren();
-    if(isDrivePath(query) && !s.items.some(i=>foldPath(i.path)===foldPath(query))){
+    if(s.data?.indexMode!=="native" && isDrivePath(query) && !s.items.some(i=>foldPath(i.path)===foldPath(query))){
       const pathButton=node("button",null,"打开或定位此路径");
       pathButton.type="button";pathButton.dataset.pathAction="";
       pathButton.onclick=async()=>{
@@ -1663,6 +1701,25 @@ window.themeHost.register("bento",(root,c)=>{
     Object.assign(extra,{dateFrom:"",dateUntil:"",range:""});
     s.filters.extension="";
     c.choose(...e.target.value.split("|"));
+  };
+  $("[data-file-type]").onchange=e=>{
+    const value=e.target.value;
+    extra.fileType=["screenshots","media"].includes(value)?value:"";
+    s.filters.extension="";
+    c.choose("文件",extra.fileType?"":value);
+  };
+  $("[data-file-directory]").onchange=async e=>{
+    let path=e.target.value;
+    if(path==="__choose"){
+      const before=navigationRevision;
+      try{path=await c.api().pick_index_root();}catch(error){c.report(error);path=null;}
+      if(before!==navigationRevision||!root.isConnected)return;
+      if(!path){top();return;}
+      knownFolders.add(path);
+    }
+    extra.folder=path;
+    activeLocation=null;
+    c.request();
   };
   $("[data-format]").onchange=e=>{s.filters.extension=e.target.value;c.request();};
   $("[data-range]").onchange=e=>c.range(e.target.value);
@@ -1850,13 +1907,12 @@ window.themeHost.register("bento",(root,c)=>{
   const organizer=window.mountInboxOrganizer(root,c,project=>view("项目",project),()=>{
     window.themeHost.bentoHomeMode="overview";organizerHome=false;top();
   });
-  function openOrganizer(){window.themeHost.bentoHomeMode="organizer";organizerHome=true;view("首页");}
-  const organizerEntry=document.createElement("button");
-  organizerEntry.type="button";organizerEntry.className="btn";organizerEntry.dataset.organizerEntry="";
-  organizerEntry.textContent="文件整理台";
-  organizerEntry.onclick=openOrganizer;
+  function openOrganizer(){view("整理");}
   $("[data-open-organizer]").onclick=openOrganizer;
-  $(".top .sp").after(organizerEntry);
+  $("[data-projects]").addEventListener("organize-project",event=>{
+    organizer.forProject(event.detail);
+    openOrganizer();
+  });
   top();if(home)draw();else gallery();fetchData();updateProjectCount();
   return {event,openOrganizer,resultShortcut(action,event){
     if(action==="locate" && event.ctrlKey && enhance.elevate(event))return true;

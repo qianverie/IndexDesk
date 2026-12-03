@@ -43,6 +43,11 @@ INDEXES = {
     "area": "area, size DESC",
     "drive": "drive, size DESC",
 }
+FILES_SCHEMA = """CREATE TABLE files (
+    path TEXT PRIMARY KEY, path_fold TEXT NOT NULL, name TEXT NOT NULL,
+    drive TEXT NOT NULL, extension TEXT NOT NULL, category TEXT NOT NULL,
+    area TEXT NOT NULL, size INTEGER, modified TEXT NOT NULL
+)"""
 FIELDS = "name, category, area, size, modified, path, extension, drive"
 FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
 USER_DIRECTORIES = ("desktop", "documents", "pictures", "videos", "music", "saved games", "favorites")
@@ -60,6 +65,21 @@ def drive_roots():
 
 def child_of(path, root):
     return path.startswith(root + "\\") or path == root
+
+
+def enable_wal(db):
+    # The rollback-to-WAL transition can return BUSY immediately even with a busy_timeout.
+    deadline = time.monotonic() + 15
+    delay = .01
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+            return
+        except sqlite3.OperationalError as error:
+            if getattr(error, "sqlite_errorcode", 0) & 255 != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, .2)
 
 
 class Rules:
@@ -400,11 +420,42 @@ class Catalog:
         self.data = data
         data.mkdir(parents=True, exist_ok=True)
         with closing(self.connect()) as db:
-            db.execute("PRAGMA journal_mode=WAL")
+            enable_wal(db)
             db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
 
     def connect(self):
         return sqlite3.connect(self.data / "catalog.sqlite3", timeout=15)
+
+    def metadata(self):
+        with closing(self.connect()) as db:
+            return dict(db.execute("SELECT key,value FROM meta WHERE key NOT LIKE 'storage_%'"))
+
+    def native_search(self, text, offset, limit, exact_path=False, *, parent=None):
+        query = text.strip().strip('"').replace("/", "\\").lower()
+        if parent is None and len(query) < 2:
+            return [], False
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            if parent is not None:
+                prefix = ntpath.normpath(parent).rstrip("\\") + "\\"
+                # Collapse indexed descendants to their immediate child in this directory.
+                sql = """WITH children AS (
+                    SELECT substr(path,?) AS tail,size,modified FROM files
+                    WHERE path LIKE ? ESCAPE '!')
+                    SELECT CASE WHEN instr(tail,char(92)) THEN substr(tail,1,instr(tail,char(92))-1)
+                            ELSE tail END AS child, max(instr(tail,char(92))>0), max(size), max(modified)
+                    FROM children GROUP BY child COLLATE NOCASE HAVING instr(lower(child),?)>0
+                    ORDER BY 2 DESC,child COLLATE NOCASE LIMIT ? OFFSET ?"""
+                escaped = prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+                records = [(ntpath.join(prefix, name), name, folder, size, modified) for name,folder,size,modified
+                           in db.execute(sql, (len(prefix)+1, escaped+"%", query, limit+1, offset))]
+            else:
+                condition = "path_fold=?" if exact_path else "instr(path_fold,?)>0"
+                records = db.execute("SELECT path,name,0,size,modified FROM files WHERE "+condition+
+                    " ORDER BY modified DESC,path LIMIT ? OFFSET ?", (query,limit+1,offset)).fetchall()
+        return [{"path":path, "name":name, "folder":bool(folder), "sizeText":"" if folder else size_text(size),
+                 "dateText":local_date(modified) if modified else ""} for path,name,folder,size,modified
+                in records[:limit]], len(records)>limit
 
     def refresh(self, source, progress):
         rules = Rules(APP / "分类规则.json")
@@ -427,11 +478,9 @@ class Catalog:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM meta WHERE key IN ('storage_groups_v1','storage_extensions_v1')")
             db.execute("DROP TABLE IF EXISTS files")
-            db.execute("""CREATE TABLE files (
-                path TEXT PRIMARY KEY, path_fold TEXT NOT NULL, name TEXT NOT NULL,
-                drive TEXT NOT NULL, extension TEXT NOT NULL, category TEXT NOT NULL,
-                area TEXT NOT NULL, size INTEGER, modified TEXT NOT NULL
-            )""")
+            db.execute(FILES_SCHEMA)
+            db.execute("DELETE FROM meta WHERE key IN ('native_stats','native_selection')")
+            db.execute("DROP TABLE IF EXISTS native_git")
             batch = []
             count = 0
             storage = {}
@@ -484,7 +533,7 @@ class Catalog:
                      if count==input_count else self._read_storage_extensions(db))
             db.executemany(
                 "INSERT OR REPLACE INTO meta VALUES (?, ?)",
-                [("time", now), ("storage_groups_v1", json.dumps(groups,ensure_ascii=False)),
+                [("time", now), ("index_mode", "everything"), ("storage_groups_v1", json.dumps(groups,ensure_ascii=False)),
                  ("storage_extensions_v1",json.dumps(formats,ensure_ascii=False)),
                  ("source", source.instance or "默认实例"),
                  ("mode", "普通用户目录索引" if source.managed else "已有 Everything 索引"),

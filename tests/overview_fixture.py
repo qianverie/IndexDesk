@@ -15,6 +15,8 @@ from library import Library, VIRTUAL_PREFIX
 @contextmanager
 def overview_fixture(base, *, create_desktop=None):
     catalog = Catalog(base / "profile")
+    for directory in ("AppData/Local", "AppData/Roaming"):
+        (base / directory).mkdir(parents=True)
     for folder in ("Desktop", "Downloads", "Documents"):
         (base / folder).mkdir()
     (base / "Desktop" / "整理样本.txt").write_text("sample", encoding="utf8")
@@ -32,11 +34,12 @@ def overview_fixture(base, *, create_desktop=None):
         pins.append("app:" + (app_id if path.is_file() else VIRTUAL_PREFIX + app_id).lower())
     apps.extend({"Name":f"工作应用 {i:03}", "AppID":f"Overview_{i}!App"} for i in range(len(apps), 134))
     with ExitStack() as stack:
-        for module in ("library", "desktop", "organizer_rules"):
+        for module in ("library", "desktop", "organizer_rules", "native_index"):
             stack.enter_context(patch(module + ".shell_folder", side_effect=lambda key, default, **kw:base / default.name))
         stack.enter_context(patch("library.start_menu_directories", return_value=[]))
         stack.enter_context(patch("library.windows_apps", side_effect=lambda *a, **kw:{"apps":apps, "links":[]}))
-        stack.enter_context(patch.dict(os.environ, {"LOCALAPPDATA":str(base / "local"), "APPDATA":str(base / "roaming")}))
+        stack.enter_context(patch.dict(os.environ, {"LOCALAPPDATA":str(base / "local"), "APPDATA":str(base / "roaming"),
+                          "USERPROFILE": str(base), "PUBLIC": str(base / "public")}))
         if create_desktop is None:
             api = Desktop(catalog, Library(catalog), Everything(catalog.data, "", base / "absent" / "es.exe"))
         else:

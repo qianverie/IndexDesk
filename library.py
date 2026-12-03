@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 from moved_applications import find_moved_programs
 from work_titles import project_filenames, title_matches
 
-from catalog import APP, csv_text, local_date
+from catalog import APP, csv_text, enable_wal, local_date
 
 
 FILE_GROUPS = {
@@ -38,6 +38,12 @@ FILE_GROUPS = {
     "压缩文件": "zip rar 7z tar gz tgz bz2 xz zst",
 }
 FILE_TYPES = {ext: kind for kind, extensions in FILE_GROUPS.items() for ext in extensions.split()}
+BROWSE_GROUPS = {**FILE_GROUPS,
+    "安装包": "exe msi msix msixbundle appx appxbundle apk dmg pkg deb rpm",
+    "代码": "py pyw ipynb js mjs cjs jsx ts tsx html htm css scss less vue svelte java kt kts go rs c h cpp hpp cs swift rb php sql sh bat cmd ps1 psd1 psm1 toml json yaml yml xml",
+    "其他": "",
+}
+BROWSE_TYPES = {ext: kind for kind, extensions in BROWSE_GROUPS.items() for ext in extensions.split()}
 APP_GROUPS = ("游戏", "编程", "办公", "娱乐", "浏览器", "实用工具", "其他应用")
 OTHER_APP = APP_GROUPS[-1]
 LINK_EXTENSIONS = frozenset(("lnk", "url", "appref-ms"))
@@ -412,6 +418,7 @@ class LibraryFilter:
     work_titles: tuple | None = None
     project_files: tuple = ()
     hidden_apps: tuple = ()
+    file_type: str = ""
 
     def with_project_matches(self, home):
         if self.work_titles is not None or not self.search_terms() or self.kind=="应用":
@@ -502,6 +509,12 @@ class LibraryFilter:
 
     def where(self):
         tests, values = [], []
+        if self.file_type == "media":
+            tests.append("kind='文件' AND category IN ('视频','音频')")
+        elif self.file_type == "screenshots":
+            tests.append("kind='文件' AND category='图片' AND (" +
+                         " OR ".join("instr(lower(path),?)>0" for _ in range(6)) + ")")
+            values.extend(("screenshot", "screen shot", "screen capture", "截图", "屏幕快照", "屏幕捕获"))
         if self.hidden_apps:
             tests.append("key NOT IN ("+",".join("?" for _ in self.hidden_apps)+")")
             values.extend(self.hidden_apps)
@@ -567,7 +580,7 @@ class Library:
         self._inventory_due = 0
         self._registration_due = monotonic() + 180
         with closing(self.connect()) as db, db:
-            db.execute("PRAGMA journal_mode=WAL")
+            enable_wal(db)
             db.execute("CREATE TABLE IF NOT EXISTS library_meta (key TEXT PRIMARY KEY, value TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS category_overrides (key TEXT PRIMARY KEY, category TEXT NOT NULL)")
         with closing(sqlite3.connect(self.file_queue)) as queue, queue:
@@ -613,13 +626,12 @@ class Library:
             db.execute(f"CREATE TABLE entries ({fields})")
             overrides = dict(db.execute("SELECT key,category FROM category_overrides"))
             stored, batch = 0, []
-            exts = sorted(set(types) | LINK_EXTENSIONS | EXECUTABLES)
-            param_list = ", ".join("?" for _ in exts)
+            native = source_meta.get("index_mode") == "native"
             indexed_files = () if apps_only else full.execute(
-                f"SELECT path,name,extension,area,size,modified FROM files NOT INDEXED WHERE extension IN ({param_list})", exts
+                "SELECT path,name,extension,area,size,modified FROM files NOT INDEXED"
             )
             for path, name, extension, area, size, modified in indexed_files:
-                if area in SYSTEM_AREAS or excluded(path):
+                if not native and (area in SYSTEM_AREAS or excluded(path)):
                     continue
                 location_id = path.lower()
                 if extension in LINK_EXTENSIONS:
@@ -627,16 +639,16 @@ class Library:
                 elif extension in EXECUTABLES:
                     if app := portable_program(path,name,area,size,modified):
                         potential_apps[location_id] = app
-                elif group := types.get(extension):
-                    entry = Entry("file:" + location_id, name, "文件", group, extension, path, "", path, area, size, modified)
-                    batch.append(entry.values())
-                    if len(batch) >= 4000:
-                        self.insert(db, batch)
-                        stored += len(batch)
-                        batch.clear()
+                entry = Entry("file:" + location_id, name, "文件", BROWSE_TYPES.get(extension, "其他"),
+                              extension, path, "", path, area, size, modified)
+                batch.append(entry.values())
+                if len(batch) >= 4000:
+                    self.insert(db, batch)
+                    stored += len(batch)
+                    batch.clear()
             self.insert(db, batch)
             stored += len(batch)
-            roots = "" if apps_only else ", ".join(drive for (drive,) in full.execute("SELECT DISTINCT drive FROM files ORDER BY drive"))
+            roots = "" if apps_only else source_meta.get("roots", "")
             full.commit()
             if not apps_only:
                 progress(f"已筛选 {stored:,} 个文件，正在识别快捷方式和应用…")
@@ -644,7 +656,7 @@ class Library:
             standard_links, signature = menu_snapshot(self.home)
             watched = set()
             stamp = package_registration_stamp()
-            apps = self.resolve_apps(shortcuts,potential_apps,types,overrides,standard_links,
+            apps = self.resolve_apps(shortcuts,potential_apps,{} if native else types,overrides,standard_links,
                                      watched=watched,require_registration=bool(previous_schema))
             self.insert(db,apps)
             db.execute("CREATE INDEX entries_by_kind ON entries(kind,category,extension)")
@@ -664,6 +676,10 @@ class Library:
             db.executemany("INSERT OR REPLACE INTO library_meta VALUES (?,?)", (
                 ("schema", SCHEMA_VERSION), ("catalog_time", "" if apps_only else source_meta["time"]),
                 ("scope", "apps" if apps_only else "full"),
+                ("all_files", "1" if not apps_only else ""),
+                ("index_mode", "none" if apps_only else source_meta.get("index_mode", "everything")),
+                ("native_stats", source_meta.get("native_stats", "{}")),
+                ("native_selection", source_meta.get("native_selection", "[]")),
                 ("time", datetime.now(timezone.utc).isoformat(timespec="seconds")),
                 ("roots", roots), ("app_sources",app_sources), ("menu_signature",signature),
                 ("app_inventory_digest",""),("app_targets",json.dumps(sorted(watched))),
@@ -766,6 +782,11 @@ class Library:
             return True
 
     def _apply_file_paths(self, db, paths, bento):
+        if db.execute("SELECT 1 FROM library_meta WHERE key='index_mode' AND value='native'").fetchone():
+            from native_index import sync_paths
+            sync_paths(self, db, paths)
+            return
+        all_files = db.execute("SELECT 1 FROM library_meta WHERE key='all_files' AND value='1'").fetchone()
         if bento:
             old, *renamed = paths
             key = "file:" + str(old).lower()
@@ -775,15 +796,15 @@ class Library:
                 if renamed:
                     new = renamed[0]
                     ext = format_extension(str(new))
-                    if ext in FILE_TYPES:
+                    if all_files or ext in FILE_TYPES:
                         entry = replace(Entry(*row),key="file:"+str(new).lower(),name=new.name,extension=ext,
-                                        path=str(new),preview=str(new),category=FILE_TYPES[ext])
+                                        path=str(new),preview=str(new),category=BROWSE_TYPES.get(ext, "其他"))
                         self.insert(db,[entry.values()])
             return
         from organizer_fs import physical
         for path in paths:
             ext = format_extension(str(path))
-            if ext not in FILE_TYPES:
+            if not all_files and ext not in FILE_TYPES:
                 continue
             key = "file:" + str(path).lower()
             try:
@@ -792,7 +813,7 @@ class Library:
                 db.execute("DELETE FROM entries WHERE key=?", (key,))
                 continue
             if S_ISREG(info.st_mode):
-                entry = Entry(key,path.name,"文件",FILE_TYPES[ext],ext,str(path),"",str(path),"整理收件箱",
+                entry = Entry(key,path.name,"文件",BROWSE_TYPES.get(ext, "其他"),ext,str(path),"",str(path),"整理收件箱",
                               info.st_size,datetime.fromtimestamp(info.st_mtime,timezone.utc).isoformat())
                 db.execute("DELETE FROM entries WHERE key=?", (key,))
                 self.insert(db,[entry.values()])
@@ -1011,7 +1032,7 @@ class Library:
                     elif extension in EXECUTABLES:
                         if app := portable_program(path,name,area,size,modified):
                             programs[path.lower()] = app
-            types = {} if meta.get("scope")=="apps" else openable_types()
+            types = {} if meta.get("scope")=="apps" or meta.get("index_mode")=="native" else openable_types()
             overrides = dict(db.execute("SELECT key,category FROM category_overrides"))
             watched = set()
             apps = self.resolve_apps(shortcuts,programs,types,overrides,standard_links,watched=watched,require_registration=True)
@@ -1065,7 +1086,7 @@ class Library:
                     (*values, *order_values, limit),
                 ).fetchall()
                 return rows[0][-1] if rows else 0, 0, tuple(Entry(*row[:-1]) for row in rows)
-            if filters.relevance and indexed and self._search_ready(db):
+            if indexed and self._search_ready(db):
                 # Quoting keeps file names and quotes literal in the FTS expression.
                 phrase = " AND ".join('"' + term.replace('"','""') + '"' for term in indexed)
                 candidates = "SELECT rowid FROM search_trigrams WHERE search_trigrams MATCH ?"

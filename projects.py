@@ -16,17 +16,18 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from blend_dependencies import LABELS as BLEND_LABELS, PARSER_VERSION, bundled_blender_asset, expand_tiles, read_blend_paths
+from catalog import enable_wal
 from creative_projects import discover_creative
 import kdenlive_media
 from artwork_projects import discover_artwork
-from manifest_projects import discover_manifests, MODEL_SUPPORT
+from manifest_projects import discover_manifests, MODEL_SUPPORT, plain_local
 from project_media_tags import associations,project_names,read_clues,sync_media_tags
 from project_image_matches import file_stamp, preview as picture_preview, sync_pictures, valid_pair
 import project_video_matches as video_matches
-from library import FILE_TYPES, SYSTEM_AREAS, excluded, local_path, shell_folder
+from library import BROWSE_GROUPS, FILE_TYPES, SYSTEM_AREAS, excluded, local_path, shell_folder
 from media_preview import can_read
 from markdown_assets import document_references
-from source_projects import discover_source_roots
+from source_projects import discover_source_roots, git_marker
 from node_assets import project_media
 from work_titles import title_matches
 from workflow_sources import CHOICE as WORKFLOW_CHOICE, PREFIX as WORKFLOW_PREFIX, current_claim, discover_workflows
@@ -309,8 +310,8 @@ class Projects:
 
     def initialize(self):
         with closing(self.connect()) as db, db:
+            enable_wal(db)
             db.executescript("""
-                PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS project_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS project (id TEXT PRIMARY KEY, title TEXT, kind TEXT, anchor TEXT, modified TEXT);
                 CREATE TABLE IF NOT EXISTS project_display (id TEXT PRIMARY KEY, label TEXT, archived INTEGER DEFAULT 0);
@@ -416,6 +417,11 @@ class Projects:
         return result
 
     def scan(self, force=False, on_media_scan=None, on_picture_scan=None, on_video_scan=None):
+        from native_index import index_writer
+        with index_writer(self.catalog.data, "project-scan-job.sqlite3"):
+            return self._scan(force, on_media_scan, on_picture_scan, on_video_scan)
+
+    def _scan(self, force, on_media_scan, on_picture_scan, on_video_scan):
         changed=self._scan_projects(force)
         with closing(self.catalog.connect()) as raw, closing(self.connect()) as db:
             raw.execute("BEGIN")
@@ -539,7 +545,7 @@ class Projects:
 
     @staticmethod
     def _eligible(path, area):
-        if not local_path(path) or area in SYSTEM_AREAS or excluded(path):
+        if not local_path(path) or area in SYSTEM_AREAS or (area != "本地扫描目录" and excluded(path)):
             return False
         folded = ntpath.normcase(path)
         return "\\plugins\\marketplaces\\" not in folded and not NOISE.intersection(folded.split("\\")[:-1])
@@ -754,6 +760,17 @@ class Projects:
             readmes[ntpath.normcase(folder)].append((path,modified))
 
         roots=list(discover_source_roots(raw,self._eligible))
+        # The directory walker prunes .git, recording its parent as a candidate
+        # so a Git-only workspace can be recognized without indexing Git objects.
+        native = raw.execute("SELECT 1 FROM sqlite_master WHERE name='native_git'").fetchone()
+        if native:
+            known = {root[0] for root in roots}
+            for folder, modified in raw.execute("SELECT folder,modified FROM native_git"):
+                key = ntpath.normcase(folder)
+                head = Path(folder) / ".git" / "HEAD"
+                if (key not in known and self._eligible(str(Path(folder) / "source.marker"), "本地扫描目录")
+                        and plain_local(head) and git_marker(str(head), "head")):
+                    roots.append((key, folder, ntpath.basename(folder), (str(head), modified), []))
         root_keys={root[0] for root in roots}
         for key,folder,title,git,manifests in roots:
             project_id = "源码|"+key
@@ -782,6 +799,24 @@ class Projects:
                             members.append((project_id,ntpath.normcase(target),target,"reference",label,path,int(os.path.isfile(target))))
         for key,page in indexed_pages(raw,root_keys,self._eligible):
             members.extend(self._web_members(page,key,cache,updates,work_titles))
+        if native and root_keys:
+            # Attribute source files to the nearest recognized workspace. Nested
+            # projects keep their own files and build manifests retain their specific role.
+            owners = {key: key for key in root_keys}
+            known = {(pid, key) for pid,key,*_ in members}
+            extensions = BROWSE_GROUPS["代码"].split()
+            placeholders = ",".join("?" for _ in extensions)
+            for path, key in raw.execute(f"SELECT path,path_fold FROM files WHERE extension IN ({placeholders})", extensions):
+                folder = ntpath.dirname(key)
+                parents = []
+                while folder not in owners and ntpath.dirname(folder) != folder:
+                    parents.append(folder)
+                    folder = ntpath.dirname(folder)
+                owner = owners.get(folder)
+                for parent in parents:
+                    owners[parent] = owner
+                if owner and ("源码|" + owner, key) not in known:
+                    members.append(("源码|" + owner, key, path, "reference", "项目目录内的代码", "", 1))
         return projects,members
 
     def _web_members(self,page,root_key,cache,updates,work_titles):
@@ -1063,6 +1098,11 @@ class Projects:
                     projects[pid]["matchedFile"] = {"key":key,"name":ntpath.basename(path),"title":title}
             ordered = sorted(ranks,key=ranks.get)
             return label_project_locations([projects[pid] for pid in (ordered if all_matches else ordered[:5])])
+
+    def count(self):
+        with closing(self.connect()) as db:
+            return db.execute("""SELECT count(*) FROM visible_project p WHERE kind='手动项目'
+                OR EXISTS(SELECT 1 FROM member m WHERE m.project_id=p.id)""").fetchone()[0]
 
     def list(self):
         with closing(self.connect()) as db:
@@ -1533,10 +1573,15 @@ class Projects:
 
     def directory(self,project_id):
         with closing(self.connect()) as db:
-            row = db.execute("SELECT anchor FROM project WHERE id=? AND kind IN ('代码项目','手动项目','创作项目')",(project_id,)).fetchone()
-        if not row or not local_path(row[0]) or not os.path.isdir(row[0]):
+            row = db.execute("SELECT anchor FROM project WHERE id=?",(project_id,)).fetchone()
+        if not row or not local_path(row[0]):
             raise ValueError("项目目录已移动或当前不可用。")
-        return row[0]
+        anchor = Path(row[0])
+        if anchor.is_file():
+            return str(anchor.parent)
+        if anchor.is_dir():
+            return str(anchor)
+        raise ValueError("项目目录已移动或当前不可用。")
 
     def file(self, project_id, key):
         with closing(self.connect()) as db:

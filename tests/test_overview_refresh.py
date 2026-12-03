@@ -11,7 +11,7 @@ from catalog import PORTABLE_INSTANCE, read_source_options, save_source_options
 
 class OverviewRefreshTests(unittest.TestCase):
     def setUp(self):
-        self.base = Path(self.enterContext(TemporaryDirectory(dir=Path.home() / "Documents")))
+        self.base = Path(self.enterContext(TemporaryDirectory(prefix="IndexDeskTest-", dir=Path.home())))
         self.api, self.apps = self.enterContext(overview_fixture(self.base))
 
     def refresh(self, expected="done", **flags):
@@ -83,7 +83,9 @@ class OverviewRefreshTests(unittest.TestCase):
         self.assertFalse(self.api.summary()["appsReady"])
         with patch.object(self.api._catalog, "refresh", side_effect=AssertionError("unexpected full export")):
             self.refresh(rebuild_only=True, automatic=True)
-            self.assertFalse(self.api.summary()["ready"])
+            self.assertTrue(self.api.summary()["ready"])
+            self.assertEqual(self.api.summary()["indexMode"], "native")
+            self.assertEqual(self.api.page({"kind":"文件", "text":"整理样本"}, 0)["count"], 1)
             self.assertFalse(self.api.summary()["everythingConnected"])
             self.assertEqual(self.api.page({"kind":"应用"}, 0)["count"], 134)
             self.apps.pop()

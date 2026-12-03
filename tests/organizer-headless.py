@@ -99,7 +99,13 @@ def audit(base, output):
                 check(rect('.right-body').bottom<=rect('.right-foot').top+1,'footer overlap');
               }
               const controls=[...root.querySelectorAll('.desk-nav > *, .top .window-controls')].filter(visible);
-              controls.slice(1).forEach((el,i)=>check(controls[i].getBoundingClientRect().right<=el.getBoundingClientRect().left+1,'toolbar overlap'));
+              for(const [i,el] of controls.entries()){
+                const a=el.getBoundingClientRect();
+                for(const other of controls.slice(i+1)){
+                  const b=other.getBoundingClientRect();
+                  check(a.right<=b.left+1||b.right<=a.left+1||a.bottom<=b.top+1||b.bottom<=a.top+1,'toolbar overlap');
+                }
+              }
               for(const el of root.querySelectorAll('.gal-thumb')){const b=el.getBoundingClientRect();check(Math.abs(b.width/b.height-1.6)<.02,'thumbnail aspect')}
               return [innerWidth,innerHeight];
             }""")
@@ -119,7 +125,7 @@ def audit(base, output):
         page.locator(".zen-card").wait_for()
         verify_sizes("empty")
         click("desktop")
-        page.get_by_role("button",name="文档",exact=False).first.click()
+        page.locator(".cat-row-left").filter(has_text="文档").first.click()
         page.locator(".file-list").wait_for()
         verify_sizes("list")
         shot("02-indexdesk2-list")

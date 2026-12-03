@@ -4,9 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; media-src http://127.0.0.1:* data:">
-  <title>IndexDesk · Everything</title>
+  <title>IndexDesk · 本机文件库</title>
   <style>/* SCREEN_CSS */</style>
   <style id="picker-style">
+#native-roots {display:grid;gap:4px;margin:8px 0}
+#native-roots label {display:flex;gap:8px;align-items:center;overflow-wrap:anywhere;padding:5px 0;color:var(--panel-text)}
+#native-roots input {flex:none;accent-color:var(--panel-text)}
+#settings details summary {cursor:pointer}
+.project-path {color:var(--panel-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
 .projects-tools, .project-member, .project-member-actions { display:flex; align-items:center; gap:8px; }
 .projects-tools input[type=search] {
   flex:1; min-width:0; padding:8px 10px; background:var(--panel); color:var(--panel-text);
@@ -164,7 +170,7 @@
     <aside class="sidebar" aria-label="分类导航">
       <div class="brand">
         <div class="brand-icon" data-icon="brand"></div>
-        <div><strong>文件库</strong><span>Everything</span></div>
+        <div><strong>文件库</strong><span>IndexDesk</span></div>
       </div>
       <div class="sidebar-scroll">
         <nav id="collection-nav" aria-label="资料库"></nav>
@@ -179,7 +185,7 @@
       </div>
       <div class="sidebar-footer">
         <span class="drive-icon" data-icon="drive"></span>
-        <div><strong id="disk-title">本机文件库</strong><span id="disk-subtitle">Everything 索引</span></div>
+        <div><strong id="disk-title">本机文件库</strong><span id="disk-subtitle">本地文件索引</span></div>
         <span class="status-dot" id="disk-dot" aria-hidden="true"></span>
       </div>
     </aside>
@@ -256,14 +262,20 @@
     <form method="dialog">
       <div class="dialog-head"><h2 id="settings-title">设置</h2><button class="button quiet" type="button" value="cancel">返回</button></div>
       <div class="settings-groups">
-      <fieldset><legend>索引来源</legend>
+      <fieldset><legend>本地索引范围</legend>
+      <output id="native-mode" aria-live="polite"></output>
+      <div id="native-roots"></div><button type="button" class="button quiet" id="add-native-root">添加目录</button>
+      <p class="dialog-note">勾选要收录的目录或磁盘。保存后将更新本地索引。</p>
+      </fieldset>
+      <fieldset><legend>索引工具</legend><details><summary>Everything 连接选项</summary>
       <label class="dialog-label" for="source">Everything 实例</label>
       <select id="source"><option value="FileCatalog">便携版目录索引</option><option value="">Everything 默认实例</option></select>
       <label class="dialog-label" for="index-tool">索引工具</label>
       <output id="index-tool" aria-live="polite"></output>
       <div class="index-tool-actions"><button type="button" class="button quiet" id="pick-index-tool">选择 es.exe</button><button type="button" class="button quiet" id="reset-index-tool">恢复自动查找</button></div>
-      <p class="dialog-note">保存索引来源后会更新文件库。未连接时仍可读取本机应用。</p>
-      <button class="button quiet" type="button" id="rebuild">重新筛选现有索引</button>
+      <p class="dialog-note">连接 Everything 可使用实时全盘搜索。</p>
+      <button class="button quiet" type="submit" id="verify-index" value="save">连接 Everything</button>
+      <button class="button quiet" type="button" id="rebuild">重新筛选现有索引</button></details>
       </fieldset>
       <fieldset><legend>唤出与快捷键</legend>
       <label class="launcher-key-setting"><input id="win-key-launcher" type="checkbox"> 单按 Win 呼出 IndexDesk</label>

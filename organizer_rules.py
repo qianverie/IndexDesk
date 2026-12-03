@@ -33,6 +33,14 @@ def defaults():
             "assetDirectory":"_assets", "exclude":[], "excludeExtensions":[], "mapping":{}}
 
 
+def workspace_sources(config):
+    desktop, downloads = defaults()["inboxes"]
+    return {"desktop": desktop, "downloads": downloads,
+            "documents": str(shell_folder("Personal", Path.home() / "Documents")),
+            "pictures": str(shell_folder("My Pictures", Path.home() / "Pictures")),
+            "custom": config["customInbox"]}
+
+
 def local_path(value):
     if not isinstance(value,str) or not re.match(r"^[a-zA-Z]:[\\/]", value) or "\0" in value:
         raise ValueError("请选择本机磁盘上的绝对目录")
@@ -415,7 +423,8 @@ def desk_groups(files, projects, config):
         if config["days"] and sig[3]/1e9 > time.time()-config["days"]*86400:
             waiting += 1
             continue
-        pid, name = desk_project_match(path, hints[folded], active_names, config["projectKeywords"])
+        pid, name = (desk_project_match(path, hints[folded], active_names, config["projectKeywords"])
+                     if config.get("grouping", "project") == "project" else (None, ""))
         category = desk_type(path, config)
         project = pid not in conflicting_ids and name_allowed(name) and SAFE_NAME.fullmatch(name)
         route = Path("项目") / name if project else Path(category)

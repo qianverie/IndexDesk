@@ -186,7 +186,7 @@ async function loadSummary(checkConnection = false) {
     }
   }
   id("disk-title").textContent = state.data.roots ? "本机磁盘 · " + state.data.roots : "本机文件库";
-  id("disk-subtitle").textContent = state.data.updated ? "更新 " + state.data.updated.slice(0, 10) : "Everything 索引";
+  id("disk-subtitle").textContent = state.data.updated ? "更新 " + state.data.updated.slice(0, 10) : "本地文件索引";
   id("disk-dot").classList.toggle("ready", state.data.ready);
   renderNav();
   updateFormats();
@@ -295,7 +295,7 @@ function renderGrid() {
   if (!items.length) {
     id("empty-title").textContent = state.data?.appsReady || state.data?.ready ? "没有匹配的项目" : "正在准备文件库";
     id("empty-note").textContent = state.data?.ready ? "可切换分类、文件格式或搜索词。" :
-      state.data?.appsReady ? "当前仅收录本机应用。连接 Everything 后可搜索文件。" : "正在读取本机应用。";
+      state.data?.appsReady ? "正在准备文件索引，可在设置中选择目录。" : "正在读取本机应用。";
   }
   const fragment = document.createDocumentFragment();
   items.forEach((entry, index) => fragment.append(createCard(entry, index)));
@@ -580,6 +580,46 @@ let settingsSession = 0;
 let settingsOpener = null, savingSettings = false, initialSettings = null;
 const settingsDialog = id("settings");
 
+let rootDraft=[], rootsSnapshot="[]";
+function renderRootDraft(){
+  id("native-roots").replaceChildren(...rootDraft.map(entry=>{
+    const row=node("label"), check=document.createElement("input");
+    check.type="checkbox";check.checked=entry.enabled;check.value=entry.path;
+    check.onchange=()=>{entry.enabled=check.checked;};
+    row.title=entry.path;
+    row.append(check,node("span",null,window.themeHost.core.friendlyPath(entry.path)));
+    return row;
+  }));
+}
+const rootKey=path=>path.replace(/[\\/]+$/,"").toLowerCase();
+function addRootChoice(path,enabled){
+  const existing=rootDraft.find(entry=>rootKey(entry.path)===rootKey(path));
+  if(!existing)rootDraft.push({path,enabled});
+  else if(enabled)existing.enabled=true;
+}
+async function loadRootDraft(session){
+  rootDraft=[];rootsSnapshot="[]";
+  const add=id("add-native-root");
+  add.disabled=true;id("native-mode").textContent="正在读取索引范围…";renderRootDraft();
+  try{
+    const config=await api().index_settings();
+    if(session!==settingsSession || !settingsDialog.open)return;
+    for(const entry of config.roots)addRootChoice(entry.path,entry.enabled);
+    for(const drive of config.drives)addRootChoice(drive,false);
+    rootsSnapshot=JSON.stringify(rootDraft);renderRootDraft();
+    const stats=config.stats||{};
+    id("native-mode").textContent=(config.mode==="everything"?"Everything 索引":"本地文件索引")+
+      (Number.isFinite(stats.files)?" · "+number.format(stats.files)+" 个文件":"");
+    add.disabled=false;
+  }catch(error){if(session===settingsSession && settingsDialog.open)id("native-mode").textContent=error.message||String(error);}
+}
+id("add-native-root").onclick=async()=>{
+  const session=settingsSession;
+  try{
+    const path=await api().pick_index_root();
+    if(path && settingsDialog.open && session===settingsSession){addRootChoice(path,true);renderRootDraft();}
+  }catch(error){if(settingsDialog.open && session===settingsSession)sourceError(error.message||String(error));}
+};
 function settingsValues(){
   return {source:id("source").value,tool:draftIndexTool,auto_refresh:id("auto-refresh").checked,
           win_key_launcher:id("win-key-launcher").checked,tray_reminders:id("tray-reminders").checked,
@@ -677,7 +717,7 @@ function showSettings(opener) {
   settingsDialog.returnValue="cancel";
   settingsOpener=opener || id("settings-button");
   initialSettings=settingsValues();
-  settingsDialog.preserveOnSummon=()=>savingSettings || editedInstance || editedTool ||
+  settingsDialog.preserveOnSummon=()=>savingSettings || JSON.stringify(rootDraft)!==rootsSnapshot || editedInstance || editedTool ||
     JSON.stringify(settingsValues())!==JSON.stringify(initialSettings);
   if(host.active==="bento"){
     const pageHost=id("alternate-theme");
@@ -686,9 +726,10 @@ function showSettings(opener) {
     pageHost.append(settingsDialog);
     pageHost.dataset.settingsPage="";
     settingsDialog.show();
-    (opener?.dataset.action==="connect-index" ? id("pick-index-tool") : settingsDialog.querySelector("[value=cancel]")).focus();
+    settingsDialog.querySelector("[value=cancel]").focus();
   }else settingsDialog.showModal();
   settingsDialog.querySelector(".settings-groups").scrollTop=0;
+  loadRootDraft(settingsSession);
 }
 
 let requestingRefresh=false, pendingSourceRefresh=null;
@@ -807,8 +848,7 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   for(const key of ["auto_refresh","win_key_launcher","tray_reminders","theme","bento_motion"]){
     if(values[key]!==initialSettings[key])changes[key]=values[key];
   }
-  const connect = settingsOpener?.dataset.action === "connect-index" && (newSource || !Object.keys(changes).length);
-  const verify = connect || !!path;
+  const verify = event.submitter.id==="verify-index" || !!path;
   savingSettings=true;
   const form=settingsDialog.querySelector("form");
   form.inert=true;settingsDialog.setAttribute("aria-busy","true");sourceError();
@@ -826,6 +866,13 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
       initialSettings.source = displayInstance(state.source);
       displayIndexTool(state.indexTool);
       initialSettings.tool = draftIndexTool;
+    }
+    if(JSON.stringify(rootDraft)!==rootsSnapshot){
+      const job=await api().save_index_roots(rootDraft);
+      rootsSnapshot=JSON.stringify(rootDraft);
+      state.activeJob=job.id;
+      status(job.message||"正在更新本地索引",true);
+      clearTimeout(jobTimer);jobTimer=setTimeout(checkJob,250);
     }
     if(Object.keys(changes).length)await host.saveSettings(changes);
     closeSettings("save");

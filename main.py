@@ -22,24 +22,7 @@ def main():
     task.add_argument("--statistics", action="store_true")
     options = parser.parse_args()
     data = options.data_dir.resolve()
-    settings = read_source_options(data)
-    instance = options.instance
-    if instance is None:
-        instance = settings.get("instance", PORTABLE_INSTANCE if (data / "Everything.exe").is_file() else "")
-    source = Everything(data, instance, options.es or settings.get("es") or None)
-    catalog = Catalog(data)
-    library = Library(catalog)
-    if options.refresh:
-        catalog.refresh(source, print)
-        print(f"已载入 {library.rebuild(print):,} 项")
-    elif options.rebuild_library:
-        print(f"已载入 {library.rebuild(print):,} 项")
-    elif options.statistics:
-        meta, groups, formats = library.snapshot()
-        print(json.dumps({"meta": meta, "groups": {
-            f"{kind} / {category}": total for (kind, category), total in groups.items()
-        }, "formats": len(formats)}, ensure_ascii=False, indent=2))
-    else:
+    if not (options.refresh or options.rebuild_library or options.statistics):
         from launcher_signal import LauncherSignal
         signal = LauncherSignal(data, False)
         if signal.existing:
@@ -47,6 +30,28 @@ def main():
                 signal.activate(organizer=not options.launcher)
             signal.close()
             return
+    settings = read_source_options(data)
+    instance = options.instance
+    if instance is None:
+        instance = settings.get("instance", PORTABLE_INSTANCE if (data / "Everything.exe").is_file() else "")
+    source = Everything(data, instance, options.es or settings.get("es") or None)
+    catalog = Catalog(data)
+    library = Library(catalog)
+    if options.refresh or options.rebuild_library:
+        from native_index import index_writer, update_catalog
+        from projects import Projects
+        with index_writer(data):
+            update_catalog(catalog, source, print, options.rebuild_library)
+            print(f"已载入 {library.rebuild(print):,} 项")
+            projects = Projects(catalog)
+            projects.scan()
+            print(f"已识别 {projects.count():,} 个项目")
+    elif options.statistics:
+        meta, groups, formats = library.snapshot()
+        print(json.dumps({"meta": meta, "groups": {
+            f"{kind} / {category}": total for (kind, category), total in groups.items()
+        }, "formats": len(formats)}, ensure_ascii=False, indent=2))
+    else:
         from desktop import Desktop
         desktop = Desktop(catalog, library, source)
         from threading import Lock, Thread

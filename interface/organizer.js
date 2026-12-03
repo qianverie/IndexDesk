@@ -3,12 +3,13 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   const host = root.querySelector("[data-organizer]");
   const nav = document.createElement("div");
   nav.className = "desk-nav";
-  root.querySelector(".top").prepend(nav);
+  host.before(nav);
   const life = new AbortController(), api = () => c.api(), esc = c.safe;
-  const sources = {desktop:"桌面", downloads:"下载", custom:"自定义目录"};
+  const friendlyPath=c.friendlyPath||String;
+  const sources = {desktop:"桌面", downloads:"下载", documents:"文档", pictures:"图片", custom:"自定义目录"};
   const symbols = {项目:"folder",截图:"grid",图片:"image",文档:"files",压缩包:"folder",安装包:"apps",音视频:"music",其他:"files"};
   const tones = {项目:"mint",截图:"lemon",图片:"sky",文档:"lavender",压缩包:"peach",安装包:"coral",音视频:"mint"};
-  let source="desktop", days=0, snap, route="", history=false, busy=false, visible=false, message="";
+  let source="desktop", grouping="project", projectScope=null, days=0, snap, route="", history=false, busy=false, visible=false, message="";
   let batches=[];
   const excluded=new Set(), recycleGroups=new Set();
   let observer, completed;
@@ -21,11 +22,13 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   const chosen = g => g.items.filter(f=>eligible(g,f)&&!excluded.has(f.path));
   function navigation(){
     const cfg=snap?.config||{};
-    nav.innerHTML=`<b><i>${c.icon("grid")}</i>IndexDesk</b>${Object.entries(sources).map(([k,v])=>btn(k,v,"",`aria-pressed="${source===k}"`)).join("")}
+    nav.innerHTML=`<b>整理预览</b>${Object.entries(sources).map(([k,v])=>btn(k,v,"",`aria-pressed="${source===k}"`)).join("")}
+      <select aria-label="分组方式" data-option="grouping"><option value="project">按项目分组</option><option value="type">按类型分组</option></select>
       <select aria-label="整理范围" data-option="days"><option value="0">全部文件</option><option value="7">7天未动</option></select>
       ${btn("archive","归档根目录","","title=\""+esc(cfg.archive||"")+"\"")}
       <select aria-label="归档层级" data-option="layout"><option value="flat">扁平分类</option><option value="month">分类 + 年月</option></select>
       ${btn("history",history?"返回整理台":"撤销记录","push")}${btn("overview","文件库概览","")}`;
+    nav.querySelector("[data-option=grouping]").value=grouping;
     nav.querySelector("[data-option=days]").value=days;
     nav.querySelector("[data-option=layout]").value=cfg.layout||"flat";
   }
@@ -37,9 +40,12 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   function fileRow(f,gallery,g){
     const available=eligible(g,f);
     const check=`<input type="checkbox" class="${gallery?"gal-check":""}" data-file="${f.id}" aria-label="选择 ${esc(f.name)}" ${available?(excluded.has(f.path)?"":"checked"):"disabled"}>`;
-    if(gallery)return `<label class="gal-card"><span class="gal-thumb" data-thumb="${f.id}"><span>暂无预览</span>${check}</span><span class="gal-meta"><span class="gal-name" title="${esc(f.name)}">${esc(f.name)}</span><span class="gal-size">${size(f.size)}</span></span></label>`;
+    const target=recycleGroups.has(g.id)?"Windows 回收站":f.target||g.dest+"\\"+f.name;
+    const line=(key,path)=>`<span data-${key}-path title="${esc(path)}">${esc(friendlyPath(path))}</span>`;
+    const paths=`<span class="proposal-paths">${line("source",f.path)}<b aria-label="移至">→</b>${line("target",target)}</span>`;
+    if(gallery)return `<label class="gal-card"><span class="gal-thumb" data-thumb="${f.id}"><span>暂无预览</span>${check}</span><span class="gal-meta"><span class="gal-name" title="${esc(f.name)}">${esc(f.name)}</span>${paths}<span class="gal-size">${size(f.size)}</span></span></label>`;
     const ext=f.name.includes(".")?f.name.split(".").pop().slice(0,8).toUpperCase():"文件";
-    return `<label class="file-row">${check}<span class="ext-badge">${esc(ext)}</span><span class="file-main"><span class="file-title" title="${esc(f.name)}">${esc(f.name)}</span><span class="file-sub" title="${esc(f.path)}">${available?esc(f.path):"等待期内 · 保留原位"}</span></span><span class="file-size">${size(f.size)}</span></label>`;
+    return `<label class="file-row">${check}<span class="ext-badge">${esc(ext)}</span><span class="file-main"><span class="file-title" title="${esc(f.name)}">${esc(f.name)}</span>${paths}${available?"":'<span class="file-sub">等待期内 · 保留原位</span>'}</span><span class="file-size">${size(f.size)}</span></label>`;
   }
   function inspection(g){
     const gallery=["图片","截图"].includes(g.category), bin=recycleGroups.has(g.id);
@@ -65,14 +71,18 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     apply.disabled=!count;
     apply.textContent=recycling?`整理选中 · 含回收 ${recycling} 项`:"一键整理选中";
   }
+  function categoryButtons(batch){
+    return (batch?.destinations||[]).map(path=>btn("openCategory","打开 "+esc(friendlyPath(path)),"tiny-btn",
+      `data-path="${esc(path)}" data-batch="${esc(batch.id)}" title="${esc(path)}"`)).join("");
+  }
   function records(){
-    return `<div class="full-pane"><section class="history-card"><h2>撤销记录</h2>${batches.map(b=>`<article class="hist-row"><div><b>${esc(b.title)}</b><div>${new Date(b.created*1000).toLocaleString()} · ${b.count} 项 · 已完成 ${b.done} · 已撤销 ${b.undone}</div>${b.issues.map(i=>`<small>${esc(i.path)} · ${esc(i.detail)}</small>`).join("<br>")}</div>${btn("undo","整批撤销","btn-undo",`data-id="${b.id}" ${b.undoable?"":"disabled"}`)}</article>`).join("")||"<p>暂无整理记录</p>"}</section></div>`;
+    return `<div class="full-pane"><section class="history-card"><h2>撤销记录</h2>${batches.map(b=>`<article class="hist-row"><div><b>${esc(b.title)}</b><div>${new Date(b.created*1000).toLocaleString()} · ${b.count} 项 · 已完成 ${b.done} · 已撤销 ${b.undone}</div>${b.issues.map(i=>`<small>${esc(i.path)} · ${esc(i.detail)}</small>`).join("<br>")}${categoryButtons(b)}</div>${btn("undo","整批撤销","btn-undo",`data-id="${b.id}" ${b.undoable?"":"disabled"}`)}</article>`).join("")||"<p>暂无整理记录</p>"}</section></div>`;
   }
   function empty(){
-    const batch=latest();
-    return `<div class="full-pane"><section class="zen-card"><div class="zen-badge">${snap.notices.length?"…":"✓"}</div><h2>${completed?"整理完成":snap.notices.length?"整理目录暂不可用":sources[source]+"已清爽"}</h2>
+    const batch=projectScope&&!completed?null:latest();
+    return `<div class="full-pane"><section class="zen-card"><div class="zen-badge">${snap.notices.length?"…":"✓"}</div><h2>${completed?"整理完成":snap.notices.length?"整理目录暂不可用":projectScope?"此目录没有该项目的待整理文件":sources[source]+"已清爽"}</h2>
       <p>${completed?"已处理 "+completed.done+" 个文件，事务已保存在本机。":batch?"上次整理已处理 "+batch.done+" 项，事务已保存在本机。":"当前范围没有待整理文件。"}</p><div class="zen-actions">
-      ${btn("last","一键撤销刚才整理","btn-undo",batch?"":"disabled")}${btn("openRoot","打开归档文件夹","btn-undo")}</div>
+      ${btn("last","一键撤销刚才整理","btn-undo",batch?"":"disabled")}${btn("openRoot","打开归档文件夹","btn-undo")}${categoryButtons(completed||batch)}</div>
       <div class="desk-actions">${btn("refresh",snap.proposedFiles?"继续检查剩余 "+snap.proposedFiles+" 项":"重新扫描")}${btn("projects","项目关键词")}</div></section></div>`;
   }
   function paint(){
@@ -83,7 +93,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     const g=current()||snap.proposals[0];
     if(g)route=g.route;
     const notes=[message,...snap.notices].filter(Boolean);
-    host.innerHTML=(notes.length?`<div class="notice" role="status">${esc(notes.join(" · "))}</div>`:"")+
+    host.innerHTML=(projectScope?`<div class="notice">项目 · ${esc(projectScope.title)} ${btn("clearProject","显示所有项目")}</div>`:"")+(notes.length?`<div class="notice" role="status">${esc(notes.join(" · "))}</div>`:"")+
       (completed||!g?empty():`<div class="stage"><aside class="left-col"><section class="summary-card"><div class="sum-top"><div class="sum-big"><b data-count></b><span>个文件已选</span></div><span class="sum-size"></span></div>
       ${btn("apply","一键整理选中","btn-primary")}</section><section class="cat-stack-card"><div class="stack-label"><span>分类与项目 · ${snap.proposals.length}</span><div class="desk-actions">${btn("projects","项目关键词")}${btn("refresh","扫描")}</div></div>
       ${snap.proposals.map(groupRow).join("")}</section></aside>${inspection(g)}</div>`);
@@ -102,7 +112,11 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   async function scan(){
     recycleGroups.clear();
     snap=null;
-    snap=await api().organizer_workspace(source,days);
+    snap=await api().organizer_workspace(source,days,grouping);
+    if(projectScope){
+      snap.proposals=snap.proposals.filter(g=>g.category==="项目" && (g.items.some(f=>f.project_id===projectScope.id)));
+      snap.proposedFiles=snap.proposals.reduce((n,g)=>n+g.count,0);
+    }
     batches=snap.history;
     paint();
   }
@@ -120,7 +134,10 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   }
   async function act(action, el){
     const g=current(), cfg=snap?.config;
+    if(action==="openCategory"){await api().organizer_open_destination(el.dataset.path,el.dataset.batch);return;}
     if(!["last","openRoot","history","overview"].includes(action))completed=null;
+    if(action==="clearProject")projectScope=null;
+    if(action==="grouping"){grouping=el.value;projectScope=null;route="";}
     if(action==="overview"){openOverview();return;}
     if(action==="history"){
       history=!history;
@@ -219,8 +236,11 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
       e.preventDefault();run(()=>act("last"));
     }
   },{signal:life.signal});
-  return {busy:()=>busy,show(on){
+  return {busy:()=>busy,forProject(project){
+    projectScope=project;grouping="project";history=false;completed=null;excluded.clear();days=0;
+  },show(on){
     if(visible===on)return;
+    if(!on){projectScope=null;completed=null;}
     visible=on;host.hidden=!on;
     if(on){paint();run(scan);}
   },dispose(){life.abort();observer?.disconnect();nav.remove();}};

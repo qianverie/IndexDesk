@@ -4,14 +4,14 @@ IndexDesk 是 Windows 本地文件整理台。启动后可立即整理桌面、�
 
 ## Windows x64 独立版
 
-完整解压独立版 ZIP，双击 `IndexDesk.exe`。包内附带 Python 运行时，文件库默认保存在 `%LOCALAPPDATA%\EverythingFileCatalog`。首次建库需要启动 Everything，并在「索引设置」里选择解压后的 `es.exe`。窗口使用 Microsoft Edge WebView2 Runtime。
+完整解压独立版 ZIP，双击 `IndexDesk.exe`。包内附带 Python 运行时，文件库默认保存在 `%LOCALAPPDATA%\EverythingFileCatalog`。首次打开会在后台索引本地目录。窗口使用 Microsoft Edge WebView2 Runtime。
 
 ## 从源码安装开发版
 
-首次打开会先收录本机应用和桌面程序快捷方式。应用名和拼音均可直接搜索，稍后连接 Everything 即可加入全盘文件与项目素材。
+首页可搜索文件、项目和应用。在设置中选择要扫描的本机目录，可添加归档目录、工作目录或整个盘符。Everything 提供可选的全盘索引。
 
-1. 安装 Python 3.12、Microsoft Edge WebView2 Runtime 和 Everything，并启动 Everything。
-2. 从 [voidtools 官方下载页](https://www.voidtools.com/downloads/) 获取并解压 Everything 命令行工具，在「索引设置」中选择 `es.exe` 并保存。也可将它放入数据目录或 PATH 供自动查找。
+1. 安装 Python 3.12 和 Microsoft Edge WebView2 Runtime。
+2. 如需使用 Everything 全盘索引，启动 Everything，解压其命令行工具，在「索引设置」中选择 `es.exe` 并保存。也可将它放入数据目录或 PATH 供自动查找。[voidtools 官方下载页](https://www.voidtools.com/downloads/)
 3. 将仓库放在希望长期保留的位置，在该目录打开 PowerShell 并运行开发版安装脚本。脚本会创建项目专用的 Python 环境，安装依赖，添加当前用户的开始菜单入口。
 
 ```powershell

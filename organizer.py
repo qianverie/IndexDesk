@@ -15,13 +15,19 @@ from mutation_policy import name_allowed, require_path
 from organizer_fs import RecycleItemMissing, copy_verified, full_digest, locked_rename, physical, restore_bin, safe_directory, same_volume, stamp, verify_stamp
 from organizer_rules import (PROJECT_EXT, asset_destination, configured_folders, defaults, desk_groups,
                              is_installer, key, kind_of, local_path, locations, moment, project_roots,
-                             protected_directory, suggestions, validate)
+                             protected_directory, suggestions, validate, workspace_sources)
 from organizer_win32 import (READ_CONTROL, create_directory, locked_directories, remove_empty_directory, security,
                              verify_copy_dacl, volume_id)
 from windows_shell import recycle
 
 RECYCLE_ACTIONS={"duplicate","installer"}
 ARCHIVE_ACTIONS={"archive","version"}
+
+
+def publication_paths(original):
+    yield original
+    for number in range(1, 10000):
+        yield original.with_name(f"{original.stem} ({number}){original.suffix}")
 
 
 def marker_exemption(op):
@@ -159,7 +165,7 @@ class Organizer:
                     if group["action"] in ARCHIVE_ACTIONS and group["id"] not in ignored
                     for row in group["items"]})
 
-    def scan(self, duplicates=False, *, source_name=None, days=0):
+    def scan(self, duplicates=False, *, source_name=None, days=0, grouping="project"):
         with self.lock:
             self.proposals = {}
             self.snapshot = self.scan_options = None
@@ -171,12 +177,15 @@ class Organizer:
                 stored_key = key(config)
                 inboxes=config["inboxes"]
                 if source_name is not None:
-                    sources = dict(zip(("desktop","downloads"), defaults()["inboxes"]))
-                    sources["custom"] = config["customInbox"]
-                    if not sources.get(source_name) or days not in (0, 7):
+                    sources = workspace_sources(config)
+                    if not sources.get(source_name) or days not in (0, 7) or grouping not in ("type", "project"):
                         raise ValueError("请选择整理源和有效范围")
                     inboxes = [sources[source_name]]
-                    config = {**validate({**config,"inboxes":inboxes,"days":days}), "desk":True}
+                    # Workspace discovery only reads immediate files. Documents may
+                    # contain the archive directory, but never scan inside the archive.
+                    if local_path(inboxes[0]).is_relative_to(Path(config["archive"])):
+                        raise ValueError("归档目录内不能作为整理源")
+                    config = {**config, "inboxes":inboxes, "days":days, "desk":True, "grouping":grouping}
                 else:
                     # The legacy scan always uses its configured archive root.
                     check_folder(Path(config["archive"]))
@@ -215,7 +224,7 @@ class Organizer:
                 ignored={r[0] for r in db.execute("SELECT id FROM dismissed")}
             self.proposals={g["id"]:g for g in available_groups(groups, notices) if g["id"] not in ignored}
             self.scan_options=stored_key
-            self.scan_scope = ({k:config[k] for k in ("desk","inboxes","days")}
+            self.scan_scope = ({k:config[k] for k in ("desk","inboxes","days","grouping")}
                                if config.get("desk") else {})
             self.snapshot={"proposals":[self.summary(g) for g in self.proposals.values()],
                            "proposedFiles":len({r["path"] for g in self.proposals.values() for r in g["items"]}),
@@ -236,8 +245,18 @@ class Organizer:
         with self.lock:
             current=self.proposals.get(group)
             if not current:raise ValueError("提案已更新，请重新扫描")
-            return [{k:r[k] for k in ("id","name","path","size","reason","canRecycle","project_id") if k in r}
-                    for r in current["items"]]
+            rows = []
+            for item in current["items"]:
+                row = {k:item[k] for k in ("id","name","path","size","reason","canRecycle","project_id") if k in item}
+                if item.get("desk"):
+                    target = Path(item["dest"]) / item["name"]
+                    for candidate in publication_paths(target):
+                        if not os.path.lexists(candidate):
+                            target = candidate
+                            break
+                    row["target"] = str(target)
+                rows.append(row)
+            return rows
 
     def thumbnail_path(self, group, item):
         with self.lock:
@@ -269,6 +288,8 @@ class Organizer:
                 if not ops:continue
                 active=any(o["state"] not in {"undone","skipped"} for o in ops)
                 batches.append({**dict(batch),"undoable":active,"count":len(ops),
+                                "destinations":list(dict.fromkeys(o["dest"] for o in ops
+                                    if o["state"]=="done" and o["action"] in ARCHIVE_ACTIONS)),
                                 "done":sum(o["state"]=="done" for o in ops),
                                 "archivedBytes":sum(o["size"] for o in ops if o["state"]=="done" and o["action"] in ARCHIVE_ACTIONS),
                                 "placedBytes":sum(o["size"] for o in ops if o["state"]=="done" and o["action"]=="asset"),
@@ -345,8 +366,7 @@ class Organizer:
 
     def publish(self,op,source,signature,original):
         project=marker_exemption(op)
-        for number in range(10000):
-            target=original if not number else original.with_name(f"{original.stem} ({number}){original.suffix}")
+        for target in publication_paths(original):
             with locked_directories(target.parent):
                 require_path(target,project=project)
                 if not op["cross"]:
@@ -440,8 +460,13 @@ class Organizer:
                 if expected!=anchor_record or expected_dir!=target_id:
                     raise ValueError("工程文件或素材目录已被替换，请重新扫描")
             other_roots=project_roots(self.projects,(dest,*dest.parents))-{project}
-            if op.get("desk") and any(dest.is_relative_to(Path(root)) or Path(root).is_relative_to(dest) for root in config["inboxes"]):
-                raise ValueError("目标和整理源不能互相包含")
+            if op.get("desk"):
+                archive = Path(config["archive"])
+                for root in map(Path, config["inboxes"]):
+                    if archive != root and archive.is_relative_to(root) and dest.is_relative_to(archive):
+                        continue
+                    if dest.is_relative_to(root) or root.is_relative_to(dest):
+                        raise ValueError("目标和整理源不能互相包含")
             if protected_directory(dest,project=marker_exemption(op)) or other_roots or any(dest.is_relative_to(Path(x)) for x in config["exclude"]):
                 raise ValueError("目标目录已受保护")
             if project:

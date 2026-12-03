@@ -288,10 +288,14 @@
       const cover = node("span", "project-cover");
       coverSymbol(cover,"项目","folder");
       const count = format.format(project.files) + " 项" + (project.missing ? " · " + project.missing + " 缺失" : "");
-      const meta = node("small","project-meta",project.kind + (project.files ? " · " + count : ""));
+      const meta = node("small","project-meta",project.kind + " · " + count);
       if (project.modified) meta.append(node("time",null,project.modified.slice(0,10)));
       card.append(cover,node("strong","project-name",project.title),meta);
-      if (project.locationLabel) card.append(node("small","project-meta",project.locationLabel));
+      if(project.anchor){
+        const path=node("small","project-path",window.themeHost.core.friendlyPath(project.anchor));
+        path.title=project.anchor;
+        card.append(path);
+      }
       if (project.matchedFile) {
         const matched = node("small","project-meta",project.matchedFile.name);
         matched.title = project.matchedFile.key;
@@ -305,7 +309,17 @@
         projectCovers.set(cover,project);
         coverObserver.observe(cover);
       }
-      return card;
+      if(!inline)return card;
+      const container=node("article","project-entry");
+      const actions=node("div","project-entry-actions");
+      const open=node("button","btn","打开目录");
+      open.type="button";open.dataset.openProjectRoot=project.id;open.disabled=!project.anchor;
+      open.onclick=()=>api().open_project_root(project.id).catch(report);
+      const organize=node("button","btn","整理关联文件");
+      organize.type="button";organize.dataset.organizeProject=project.id;
+      organize.onclick=()=>inline.dispatchEvent(new CustomEvent("organize-project",{detail:project}));
+      actions.append(open,organize);container.append(card,actions);
+      return container;
     }));
     if (!matches.length) grid.append(node("p","dialog-note",
       query || kind ? "没有匹配的项目或资源包" : scan.disabled ? "正在识别本机项目…" : "没有已识别的项目"));
@@ -521,7 +535,7 @@
     get("projects-kind").textContent = project.kind;
     get("projects-description").textContent = projectExplanation(project);
     const directory=get("projects-manual-directory");
-    directory.hidden=project.kind!=="手动项目" || !project.anchor;
+    directory.hidden=!project.anchor;
     directory.title=project.anchor;
     directory.onclick=async()=>{
       try{await api().open_project_root(project.id);}

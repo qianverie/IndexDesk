@@ -26,6 +26,40 @@ class WorkspaceRouting(unittest.TestCase):
     def scan(self, **options):
         return self.org.scan(source_name="desktop", **options)["proposals"]
 
+    def test_documents_archive_child_and_type_grouping(self):
+        documents = self.base / "Documents"
+        documents.mkdir()
+        archive = documents / "IndexDesk整理"
+        self.org.configure({**self.org.config(), "archive":str(archive)})
+        inbox = documents / "花园报告.pdf"
+        inbox.write_bytes(b"source")
+        category = archive / "文档"
+        category.mkdir(parents=True)
+        collision = category / inbox.name
+        collision.write_bytes(b"existing")
+        group, = self.org.scan(source_name="documents", grouping="type")["proposals"]
+        item, = self.org.detail(group["id"])
+        expected = category / "花园报告 (1).pdf"
+        self.assertEqual((item["path"],item["target"]), (str(inbox),str(expected)))
+        self.assertFalse(expected.exists())
+        batch = self.org.apply(group["id"], [item["id"]])
+        self.assertEqual(batch["destinations"], [str(category)])
+        self.assertEqual(expected.read_bytes(), b"source")
+        self.assertEqual(collision.read_bytes(), b"existing")
+        self.assertEqual(self.org.undo(batch["id"])["undone"], 1)
+        self.assertEqual(inbox.read_bytes(), b"source")
+
+    def test_pictures_and_archive_protection(self):
+        pictures = self.base / "Pictures"
+        pictures.mkdir()
+        (pictures / "夏天.jpg").write_bytes(b"photo")
+        group, = self.org.scan(source_name="pictures")["proposals"]
+        self.assertEqual(group["title"], "图片")
+        self.org.configure({**self.org.config(), "customInbox":str(self.archive)})
+        snap = self.org.scan(source_name="custom")
+        self.assertEqual(snap["proposals"], [])
+        self.assertTrue(snap["notices"])
+
     def test_flat_defaults_and_every_category(self):
         expected = {"Screenshot 2026.png":"截图","肖像.jpg":"图片","演示.pptx":"文档","数据.csv":"文档",
                     "调研.md":"文档","源码.tar":"压缩包","程序.dmg":"安装包","拍摄.mov":"音视频",

@@ -99,7 +99,7 @@
     const options = {"":"所有格式"};
     if (state.view.kind === "应用") return options;
     for (const [name, extension] of state.data?.formats || []) {
-      if (!state.view.category || name === state.view.category) options[extension] = extension.toUpperCase();
+      if (extension && (!state.view.category || name === state.view.category)) options[extension] = extension.toUpperCase();
     }
     return options;
   }

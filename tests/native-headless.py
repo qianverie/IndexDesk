@@ -314,6 +314,7 @@ def run_ui(api, work, output, report):
             assert item.locator(".gallery-context").get_attribute("title") == actual_path
             sections["files"] = {"selected":actual_path,"friendlyPath":item.locator(".gallery-context").inner_text(),
                                  "actions":actions.all_text_contents()}
+            expect(controls("[data-format] option:checked")).to_have_text("所有格式")
             measure(page,"files",output,report)
             controls("[data-file-directory]").select_option("")
             search=controls("[data-bsearch]")

@@ -126,10 +126,13 @@ def audit_local_settings(browser, base):
         api._window = Mock(native=None)
         api._window.create_file_dialog.return_value = [str(custom)]
         page, errors = overview_page(browser, base, api, lambda name, args: getattr(api, name)(*args))
-        page.evaluate("window.dispatchEvent(new Event('pywebviewready'))")
+        page.evaluate("holdNext.add('organizer_workspace'); window.dispatchEvent(new Event('pywebviewready'))")
         page.wait_for_function("()=>state.data?.indexMode==='native' && !state.activeJob")
         assert api.page({"kind":"文件","text":"整理样本"}, 0)["count"] == 1
-        page.locator('[data-do="overview"]').click()
+        page.wait_for_function("()=>!!releaseReply.organizer_workspace")
+        page.locator('.tabs [data-tab="首页"]').click()
+        page.locator('[data-home-count="files"]').wait_for()
+        page.evaluate("()=>releaseReply.organizer_workspace()")
         settings = page.locator('.top [data-action="settings"]')
         settings.click()
         roots = page.locator("#native-roots input")

@@ -12,7 +12,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   let source="desktop", grouping="project", projectScope=null, days=0, snap, route="", history=false, busy=false, visible=false, message="";
   let batches=[];
   const excluded=new Set(), recycleGroups=new Set();
-  let observer, completed;
+  let observer, completed, navigationLocked=false;
   const size = n => n<1024 ? n+" B" : n<1048576 ? (n/1024).toFixed(1)+" KB" : (n/1048576).toFixed(1)+" MB";
   const btn = (action,label,cls="tiny-btn",extra="") => `<button type="button" class="${cls}" data-do="${action}" ${extra}>${label}</button>`;
   const swatch = g => `<span class="swatch-icon tone-${tones[g.category]||"peach"}">${c.icon(symbols[g.category])}</span>`;
@@ -112,7 +112,10 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   async function scan(){
     recycleGroups.clear();
     snap=null;
-    snap=await api().organizer_workspace(source,days,grouping);
+    const requestedGrouping=grouping;
+    const result=await api().organizer_workspace(source,days,requestedGrouping);
+    if(visible && requestedGrouping!==grouping)return scan();
+    snap=result;
     if(projectScope){
       snap.proposals=snap.proposals.filter(g=>g.category==="项目" && (g.items.some(f=>f.project_id===projectScope.id)));
       snap.proposedFiles=snap.proposals.reduce((n,g)=>n+g.count,0);
@@ -207,11 +210,11 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     if(history){batches=await api().organizer_history();paint();}
     else await scan();
   }
-  async function run(fn){
+  async function run(fn, lockNavigation=true){
     if(busy)return;
-    busy=true;host.inert=nav.inert=true;message="";
+    busy=true;navigationLocked=lockNavigation;host.inert=nav.inert=true;message="";
     try{await fn();}catch(e){message=String(e?.message||e);paint();}
-    finally{busy=false;host.inert=nav.inert=false;}
+    finally{busy=false;navigationLocked=false;host.inert=nav.inert=false;}
   }
   function clicks(e){
     const el=e.target.closest("[data-do]");
@@ -236,12 +239,12 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
       e.preventDefault();run(()=>act("last"));
     }
   },{signal:life.signal});
-  return {busy:()=>busy,forProject(project){
+  return {busy:()=>navigationLocked,forProject(project){
     projectScope=project;grouping="project";history=false;completed=null;excluded.clear();days=0;
   },show(on){
     if(visible===on)return;
     if(!on){projectScope=null;completed=null;}
     visible=on;host.hidden=!on;
-    if(on){paint();run(scan);}
+    if(on){paint();run(scan,false);}
   },dispose(){life.abort();observer?.disconnect();nav.remove();}};
 };

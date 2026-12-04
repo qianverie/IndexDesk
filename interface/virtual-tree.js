@@ -1,5 +1,8 @@
 /* The virtual workspace only reads published inventory and edits IndexDesk metadata. */
 const virtualCategories = ["文档表格","图片视觉","音视频","业务文件夹","代码脚本","压缩与安装包","其他"];
+function virtualAnchorPath(path) {
+  return path.replaceAll("/", "\\").replace(/^[a-z]:/, drive => drive.toUpperCase());
+}
 async function virtualCall(method, ...args) {
   const result = await api()["virtual_" + method](...args);
   if (!result?.ok) throw Object.assign(Error(result?.error?.message || "全盘索引暂不可用"), {code:result?.error?.code});
@@ -17,7 +20,7 @@ window.mountVirtualTree = function(root, c) {
   const button = (act,label,attrs="") => `<button type="button" data-v="${act}" ${attrs}>${esc(label)}</button>`;
   let mode="projects", project=null, projectSearch="", projects=[], picked={}, expanded=new Set();
   let filters={}, offset=0, days=7, page=null, statusTimer, searchTimer, treeTimer;
-  let visible=false, firstProject=true, noProjectMatch=false, editing=false, refreshing=false;
+  let visible=false, selection="pending", noProjectMatch=false, editing=false, refreshing=false;
   let epoch=0, treeTicket=0, pageTicket=0, summaryTicket=0, dialogTicket=0, intent=0;
   let jump=null, pendingAction=null;
   host.innerHTML=`<header class="vt-heading"><div><small>全盘只读索引 · 原文件零移动</small><h1>全盘虚拟分类与项目树</h1></div>
@@ -97,8 +100,8 @@ window.mountVirtualTree = function(root, c) {
         await virtualCall(mode,{visibility:filters.visibility||"visible"});
     }catch(e){
       if(ticket===treeTicket && visible){
-        const pendingSelection=firstProject;
-        firstProject=false;
+        const pendingSelection=selection==="pending";
+        if(pendingSelection)selection="automatic";
         $(".vt-tree").textContent=e.message;
         return pendingSelection;
       }
@@ -107,9 +110,9 @@ window.mountVirtualTree = function(root, c) {
     if(ticket!==treeTicket || !visible)return;
     if(mode==="projects"){
       projects=more?projects.concat(data.items):data.items;
-      const choseInitialProject=firstProject;
+      const choseInitialProject=selection==="pending";
       if(choseInitialProject){
-        project=projects[0]||null;firstProject=false;
+        project=projects[0]||null;selection="automatic";
         noProjectMatch=!project && Boolean(projectSearch);
       }
       projectTree(data.total);
@@ -138,7 +141,7 @@ window.mountVirtualTree = function(root, c) {
     const ticket=++pageTicket, view=mode, id=project?.id, start=offset, f={...filters,...picked};
     const current=()=>visible && ticket===pageTicket && view===mode && id===project?.id && start===offset;
     clearPage();
-    if(view==="projects" && firstProject)return;
+    if(view==="projects" && selection==="pending")return;
     if(view==="projects" && noProjectMatch){
       $("[data-title]").textContent="没有匹配的项目";
       $("[data-v-range]").textContent="共 0 项";
@@ -229,7 +232,7 @@ window.mountVirtualTree = function(root, c) {
   }
   function reset(next){
     ++intent;++pageTicket;++treeTicket;clearTimeout(searchTimer);clearTimeout(treeTimer);
-    mode=next;project=null;firstProject=false;noProjectMatch=false;projectSearch="";picked={};filters={};offset=0;expanded.clear();
+    mode=next;project=null;selection="explicit";noProjectMatch=false;projectSearch="";picked={};filters={};offset=0;expanded.clear();
     $(".vt-tree").replaceChildren();clearPage();
     syncFilters();tools();
   }
@@ -244,12 +247,12 @@ window.mountVirtualTree = function(root, c) {
         const ticket=intent, legacy=target.legacy;
         let missingAnchorProject=false;
         if(legacy.anchor){
-          const path=legacy.anchor;
+          const path=virtualAnchorPath(legacy.anchor);
           let start=0;
           while(life===epoch && ticket===intent){
-            const result=await virtualCall("items",{keyword:legacy.anchor.slice(-256),category:"业务文件夹",visibility:"all"},start,50);
+            const result=await virtualCall("items",{keyword:path.slice(-256),category:"业务文件夹",visibility:"all"},start,50);
             if(life!==epoch||ticket!==intent)return;
-            const exact=result.items.find(i=>i.path===path);
+            const exact=result.items.find(i=>virtualAnchorPath(i.path)===path);
             if(exact?.projectId){
               try{
                 const detail=await virtualCall("project",exact.projectId,null,0,1);
@@ -328,11 +331,11 @@ window.mountVirtualTree = function(root, c) {
   async function click(b) {
     const {v,key,child}=b.dataset;
     const row=page?.items[b.closest("[data-row]")?.dataset.row];
-    if(v==="mode"){reset(b.dataset.modeKey);firstProject=mode==="projects";return reload();}
+    if(v==="mode"){reset(b.dataset.modeKey);if(mode==="projects")selection="pending";return reload();}
     if(v==="expand"){expanded.has(key)?expanded.delete(key):expanded.add(key);return loadTree();}
     if(v==="more")return loadTree(true);
     if(["project","facet","all"].includes(v)){
-      firstProject=false;noProjectMatch=false;filters={};picked={};project=projects.find(p=>v==="project"&&p.id===b.dataset.id)||null;
+      selection="explicit";noProjectMatch=false;filters={};picked={};project=projects.find(p=>v==="project"&&p.id===b.dataset.id)||null;
       if(v==="facet"){const type=mode==="types";picked[type?"category":"drive"]=key;expanded.add(key);if(child)picked[type?"subtype":"location"]=child;}
       offset=0;++intent;syncFilters();
       if(mode==="projects"){for(const e of $(".vt-tree").querySelectorAll("[aria-pressed]"))e.setAttribute("aria-pressed",String(e===b));}
@@ -392,7 +395,11 @@ window.mountVirtualTree = function(root, c) {
     const el=e.target;
     if(el.matches("[data-dest-query]")){guarded(()=>destinations());return;}
     if(el.matches("[data-project-search]")){
-      ++intent;++treeTicket;firstProject ||= noProjectMatch;noProjectMatch=false;
+      ++intent;++treeTicket;
+      if(selection!=="explicit"){
+        selection="pending";project=null;noProjectMatch=false;
+        $(".vt-tree").replaceChildren();resetPage();
+      }
       projectSearch=el.value;clearTimeout(treeTimer);
       treeTimer=setTimeout(()=>guarded(page?loadTree:reload),120);
     }else if(el.dataset.filter==="keyword"){

@@ -1,7 +1,7 @@
 """Exercise the shipped virtual tree through Desktop RPCs in a private headless Edge."""
 import argparse
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 from io import BytesIO
 import os
 from pathlib import Path
@@ -158,7 +158,12 @@ def audit(base, output, stack):
     page.expose_function("bridge",bridge)
     page.add_init_script("""window.pywebview={api:new Proxy({}, {get:(_,name)=>async(...args)=>{
       const held=window.hold===name;if(held)window.hold=null;
-      const data=await bridge(name,args);if(held)await new Promise(r=>window.release=r);return data;
+      const data=await bridge(name,args);
+      if(held){
+        const error=await new Promise(r=>window.release=r);
+        if(error)return {ok:false,error};
+      }
+      return data;
     }})}""")
     html=base/"screen.html"
     html.write_text(api.page_html(organizer=True),"utf8")
@@ -222,6 +227,66 @@ def audit(base, output, stack):
             assert reached and loc(other).evaluate("el=>el.scrollTop")==stationary
 
     title="鸢尾舟 · 春季发布"
+    # Feed the real project-page button a persisted anchor in Windows display spelling.
+    fallback=rpc(api,"edit","create",None,None,"发布素材交接")["projectId"]
+    saved=str(anchor)
+    mixed=saved[0].lower()+saved[1:].replace("\\","/",1)
+    for spelling,expected in ((mixed,project),(mixed.replace("Documents","documents"),fallback),
+                              (mixed.replace("é","e\u0301"),fallback)):
+        with closing(api._projects.connect()) as db, db:
+            db.execute("UPDATE project SET anchor=? WHERE id=?",(spelling,legacy))
+        tab("项目")
+        loc(f'[data-organize-project="{legacy}"]').click()
+        chosen=loc('[data-v=project][aria-pressed=true]')
+        expect(chosen).to_have_count(1)
+        expect(loc("[data-v-range]")).not_to_have_text("正在读取…")
+        actual=chosen.get_attribute("data-id")
+        paths=loc("[data-original]").all_text_contents()
+        print("anchor",spelling,"selected",actual,"expected",expected,"entries",len(paths),flush=True)
+        assert actual==expected
+        assert (saved in paths) if expected==project else not paths
+    with closing(api._projects.connect()) as db, db:
+        db.execute("UPDATE project SET anchor=? WHERE id=?",(saved,legacy))
+    rpc(api,"edit","delete",fallback)
+
+    # Complete the default detail in the same event turn as input, or after the
+    # new search has settled. Read the DOM before the 120 ms debounce can fire.
+    for query,timing in (("影像制作","immediate"),("没有这个项目XYZ","immediate"),
+                         ("影像制作","late success"),("影像制作","late not_found")):
+        mode("types")
+        page.evaluate("window.release=null;window.hold='virtual_project'")
+        mode("projects")
+        page.wait_for_function("()=>typeof window.release==='function'")
+        expect(act("project").first).to_have_attribute("aria-pressed","true")
+        initial=act("project").first.get_attribute("title")
+        interim=loc("[data-project-search]").evaluate("""async (el,[query,late])=>{
+            el.value=query;el.dispatchEvent(new Event('input',{bubbles:true}));
+            if(!late)window.release();
+            await new Promise(r=>setTimeout(r,0));
+            return el.closest('[data-organizer]').querySelectorAll('.vt-entry').length;
+        }""",[query,timing!="immediate"])
+        assert interim==0, (initial,query,interim)
+        matches=rpc(api,"projects",{"keyword":query})["items"]
+        expect(act("project")).to_have_count(len(matches))
+        if timing!="immediate":
+            expect(loc("[data-title]")).to_have_text(matches[0]["title"])
+            expect(loc(".vt-entry").first).to_be_visible()
+            page.evaluate("""async error=>{window.release(error);
+                await new Promise(r=>setTimeout(r,0))}""",
+                {"code":"not_found","message":"obsolete"} if timing=="late not_found" else None)
+        expect(loc("[data-v-range]")).not_to_have_text("正在读取…")
+        current=loc("[data-title]").inner_text()
+        paths=loc("[data-original]").all_text_contents()
+        print("detail race",query,timing,"initial",initial,"interim rows",interim,
+              "final",current,"rows",len(paths),flush=True)
+        if matches:
+            target=matches[0]
+            expected_paths=[i["path"] for i in rpc(api,"project",target["id"])["items"]]
+            assert current==target["title"] and paths==expected_paths
+            expect(act("project").first).to_have_attribute("aria-pressed","true")
+        else:
+            assert current=="没有匹配的项目" and not paths and loc("[data-v-range]").inner_text()=="共 0 项"
+    mode("projects")
     act("project").filter(has_text=title).click()
     expect(loc("[data-title]")).to_have_text(title)
     total(9)
@@ -455,6 +520,12 @@ def audit(base, output, stack):
     selected = offpage.get_attribute("data-id")
     selected_title = offpage.get_attribute("title")
     offpage.click()
+    loc("[data-project-search]").fill("没有这个项目XYZ")
+    expect(act("project")).to_have_count(0)
+    expect(loc("[data-title]")).to_have_text(selected_title)
+    total(rpc(api,"project",selected)["total"])
+    loc("[data-project-search]").fill("")
+    expect(act("project")).to_have_count(30)
     tab("首页")
     tab("整理")
     expect(act("project")).to_have_count(30)
@@ -569,6 +640,9 @@ def audit(base, output, stack):
         expect(act("project")).to_have_count(1 if query=="分页竞态" else 0)
         release()
         expect(loc("[data-v-range]")).not_to_have_text("正在读取…")
+        if query=="分页竞态":
+            expect(act("project").first).to_have_attribute("aria-pressed","true")
+            assert loc("[data-original]").all_text_contents()==[i["path"] for i in rpc(api,"project",large,None,0,50)["items"]]
         search_results.append((act("project").count(),loc("[data-title]").inner_text(),
                                loc("[data-v-range]").inner_text()))
     print("first search",search_results,flush=True)
@@ -625,6 +699,6 @@ if __name__=="__main__":
     def hidden(proc,*args,**kwargs):
         kwargs["creationflags"]=kwargs.get("creationflags",0)|subprocess.CREATE_NO_WINDOW
         return original(proc,*args,**kwargs)
-    with tempfile.TemporaryDirectory(prefix="IndexDesk-",dir=Path.home(),ignore_cleanup_errors=True) as tmp, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="IndexDesk-Café-",dir=Path.home(),ignore_cleanup_errors=True) as tmp, ExitStack() as stack:
         stack.enter_context(patch.object(subprocess.Popen,"__init__",hidden))
         audit(Path(tmp),dest,stack)

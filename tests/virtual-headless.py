@@ -101,7 +101,7 @@ def luminance(color):
                for w,v in zip((.2126,.7152,.0722),channels))
 
 
-def audit(base, output, stack):
+def audit(base, output, stack, retry_only=False):
     api, _ = stack.enter_context(overview_fixture(base))
     local, archive, project, gate = inventory(base, api, stack)
     api._library.rebuild(lambda _: None, apps_only=True)
@@ -116,9 +116,17 @@ def audit(base, output, stack):
     break_action = set()
     menu_rows, menu_offsets, details = [], [], []
     anchor_detail_fault = {}
+    fail_search = None
 
     def bridge(name, args):
+        nonlocal fail_search
         calls[name] += 1
+        if name == "virtual_projects" and fail_search and args[0] == {"keyword": fail_search}:
+            fail_search = None
+            with patch.object(api._virtual, "database", side_effect=sqlite3.OperationalError("busy")):
+                result = endpoints[name](*args)
+            assert result["error"]["code"] == "unavailable"
+            return result
         if name == "virtual_projects" and args[0] is None and menu_rows:
             _, offset, limit = args
             menu_offsets.append(offset)
@@ -225,6 +233,51 @@ def audit(base, output, stack):
               return el.scrollTop>0 && last.bottom<=viewport.bottom+1 && last.top>=viewport.top-1;
             }""")
             assert reached and loc(other).evaluate("el=>el.scrollTop")==stationary
+
+    # Retry the same project search by leaving and reopening the workspace.
+    query = "影像制作"
+    target = rpc(api, "projects", {"keyword": query})["items"][0]
+    expected_paths = [item["path"] for item in rpc(api, "project", target["id"])["items"]]
+    tab("整理")
+    mode("types")
+    expect(act("facet").first).to_be_visible()
+    page.evaluate("window.release=null;window.hold='virtual_project'")
+    mode("projects")
+    page.wait_for_function("()=>typeof window.release==='function'")
+    chosen = loc('[data-v=project][aria-pressed=true]')
+    expect(chosen).to_have_count(1)
+    default_id = chosen.get_attribute("data-id")
+    assert default_id != target["id"]
+    fail_search = query
+    items_before = calls["virtual_items"]
+    details_before = len(details)
+    loc("[data-project-search]").fill(query)
+    error = "本地数据库或系统操作暂不可用"
+    expect(loc(".vt-tree")).to_have_text(error)
+    footer = loc("[data-v-range]")
+    expect(footer).not_to_have_text("正在读取…")
+    before_release = footer.inner_text()
+    page.evaluate("async()=>{window.release();await new Promise(requestAnimationFrame)}")
+    after_release = footer.inner_text()
+    error_visible = footer.is_visible() and before_release == after_release == error
+    tab("项目")
+    tab("整理")
+    expect(loc("[data-project-search]")).to_have_value(query)
+    expect(act("project").first).to_have_attribute("data-id", target["id"])
+    expect(footer).not_to_have_text("正在读取…")
+    ids = chosen.evaluate_all("els=>els.map(el=>el.dataset.id)")
+    paths = loc("[data-original]").all_text_contents()
+    items_calls = calls["virtual_items"] - items_before
+    print("search retry", query, "default", default_id, "footer before/after late detail",
+          (before_release, after_release), "error visible", error_visible, "virtual_items", items_calls,
+          "selected", ids, "expected", target["id"], "detail requests", details[details_before:],
+          "paths", paths, "expected paths", expected_paths, flush=True)
+    assert fail_search is None and error_visible and items_calls == 0
+    assert ids == [target["id"]] and details[details_before:] == [(target["id"], 0)]
+    assert len(expected_paths) == 2 and paths == expected_paths
+    if retry_only:
+        assert source() == before and not faults, faults
+        return
 
     title="鸢尾舟 · 春季发布"
     # Feed the real project-page button a persisted anchor in Windows display spelling.
@@ -692,7 +745,9 @@ def audit(base, output, stack):
 if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output",type=Path)
-    dest=parser.parse_args().output.resolve()
+    parser.add_argument("--project-retry-only", action="store_true")
+    args=parser.parse_args()
+    dest=args.output.resolve()
     dest.mkdir(exist_ok=True,parents=True)
     sys.addaudithook(guard_desktop)
     original=subprocess.Popen.__init__
@@ -701,4 +756,4 @@ if __name__=="__main__":
         return original(proc,*args,**kwargs)
     with tempfile.TemporaryDirectory(prefix="IndexDesk-Café-",dir=Path.home(),ignore_cleanup_errors=True) as tmp, ExitStack() as stack:
         stack.enter_context(patch.object(subprocess.Popen,"__init__",hidden))
-        audit(Path(tmp),dest,stack)
+        audit(Path(tmp),dest,stack,args.project_retry_only)

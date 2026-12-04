@@ -100,10 +100,11 @@ window.mountVirtualTree = function(root, c) {
         await virtualCall(mode,{visibility:filters.visibility||"visible"});
     }catch(e){
       if(ticket===treeTicket && visible){
-        const pendingSelection=selection==="pending";
-        if(pendingSelection)selection="automatic";
         $(".vt-tree").textContent=e.message;
-        return pendingSelection;
+        if(mode==="projects" && selection==="pending"){
+          resetPage();
+          $("[data-v-range]").textContent=e.message;
+        }
       }
       return;
     }
@@ -137,11 +138,11 @@ window.mountVirtualTree = function(root, c) {
     ++pageTicket;offset=0;clearPage();
   }
   async function loadPage() {
+    if(mode==="projects" && selection==="pending")return;
     offset=Math.max(0,offset);
     const ticket=++pageTicket, view=mode, id=project?.id, start=offset, f={...filters,...picked};
     const current=()=>visible && ticket===pageTicket && view===mode && id===project?.id && start===offset;
     clearPage();
-    if(view==="projects" && selection==="pending")return;
     if(view==="projects" && noProjectMatch){
       $("[data-title]").textContent="没有匹配的项目";
       $("[data-v-range]").textContent="共 0 项";

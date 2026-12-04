@@ -861,15 +861,16 @@ class Desktop(VirtualAPI):
         return self._clipboard(paths)
 
     def _clipboard(self, path):
-        if self._window and self._window.native:
-            form = self._window.native
+        form = getattr(self._window, "native", None)
+        if form is None:
+            raise OSError("原生剪贴板不可用")
 
-            def copy():
-                from System.Windows.Forms import Clipboard
-                Clipboard.SetText(path)
+        def copy():
+            from System.Windows.Forms import Clipboard
+            Clipboard.SetText(path)
 
-            from System import Action
-            form.Invoke(Action(copy))
+        from System import Action
+        form.Invoke(Action(copy))
         return path
 
     def assign(self, key, category):

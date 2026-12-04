@@ -113,9 +113,16 @@ def audit(base, output, stack):
     endpoints={method.__name__:method for method in api._virtual_methods()}
     calls, dispatches, faults = Counter(), [], []
     break_action = set()
+    menu_rows, menu_offsets, details = [], [], []
 
     def bridge(name, args):
         calls[name] += 1
+        if name == "virtual_projects" and args[0] is None and menu_rows:
+            _, offset, limit = args
+            menu_offsets.append(offset)
+            return {"ok":True, "data":{"items":menu_rows[offset:offset+limit], "total":len(menu_rows)}}
+        if name == "virtual_project":
+            details.append((args[0],args[2]))
         if name == "virtual_action":
             action, path = args
             def boundary(system, actual):
@@ -397,6 +404,116 @@ def audit(base, output, stack):
     expect(loc("#settings")).to_be_hidden()
     measure("待刷新规则")
     assert len(rpc(api,"rules")["exclude"])==1
+
+    def hold(method):
+        page.evaluate("method=>{window.release=null;window.hold=method}",method)
+    def held():
+        page.wait_for_function("()=>typeof window.release==='function'")
+    def release():
+        page.evaluate("async()=>{window.release();await new Promise(requestAnimationFrame)}")
+
+    # Hold a page-two reply, then hold the project list while switching views.
+    mode("types")
+    expect(act("next")).to_be_enabled()
+    hold("virtual_items")
+    act("next").click()
+    held()
+    page.evaluate("window.oldRelease=window.release")
+    # Return to a pageable type view before testing the previous pager.
+    mode("types")
+    expect(act("next")).to_be_enabled()
+    hold("virtual_projects")
+    assert act("mode").filter(has_text="按项目").evaluate("""b=>{
+        const next=b.closest('[data-organizer]').querySelector('[data-v=next]');
+        b.click();next.click();next.dispatchEvent(new MouseEvent('click',{bubbles:true}));
+        return next.disabled;
+    }""")
+    held()
+    # A filter change is also possible before auto-selection completes.
+    loc('[data-filter=visibility]').select_option("all")
+    details.clear()
+    release()
+    first = act("project").first
+    expect(first).to_have_attribute("aria-pressed","true")
+    first_id = first.get_attribute("data-id")
+    total(rpc(api,"project",first_id)["total"])
+    assert details == [(first_id,0)], details
+    page.evaluate("async()=>{window.oldRelease();await new Promise(requestAnimationFrame)}")
+    expect(loc("[data-title]")).to_have_text(first.get_attribute("title"))
+    total(rpc(api,"project",first_id)["total"])
+
+    act("more").click()
+    offpage = act("project").nth(30)
+    selected = offpage.get_attribute("data-id")
+    selected_title = offpage.get_attribute("title")
+    offpage.click()
+    tab("首页")
+    tab("整理")
+    expect(act("project")).to_have_count(30)
+    expect(loc(f'[data-v=project][data-id="{selected}"]')).to_have_count(0)
+    total(rpc(api,"project",selected)["total"])
+    expect(loc("[data-title]")).to_have_text(selected_title)
+    rpc(api,"edit","delete",selected)
+    loc("[data-filter=keyword]").fill("obsolete")
+    expect(loc("[data-title]")).to_have_text("全部索引条目")
+    expect(loc("[data-v-range]")).to_contain_text("1–50")
+
+    stale = act("project").nth(12)
+    doomed = stale.get_attribute("data-id")
+    stale.click()
+    total(rpc(api,"project",doomed)["total"])
+    rpc(api,"edit","delete",doomed)
+    hold("virtual_project")
+    loc("[data-filter=keyword]").fill("gone")
+    held()
+    first.click()
+    total(rpc(api,"project",first_id)["total"])
+    release()
+    expect(loc("[data-title]")).to_have_text(first.get_attribute("title"))
+    total(rpc(api,"project",first_id)["total"])
+
+    # An overlapping server row verifies that raw offsets and displayed IDs
+    # are tracked separately, including the last, partially filled page.
+    for i in range(33):
+        rpc(api,"edit","create",None,None,f"菜单分页 {i:02}")
+    expected = rpc(api,"projects",None,0,200)["items"]
+    menu_rows[:] = expected[:30]+[expected[29]]+expected[30:]
+    for section in ("首页","项目"):
+        menu_offsets.clear()
+        tab(section)
+        menu=loc("[data-virtual-jump]:visible")
+        options=menu.locator('optgroup[label="虚拟项目"] option')
+        expect(options).to_have_count(30)
+        for count in (59,len(expected)):
+            hold("virtual_projects")
+            menu.evaluate("""el=>{for(let i=0;i<6;i++){
+                el.value='more';el.dispatchEvent(new Event('change'));
+            }}""")
+            held()
+            release()
+            expect(options).to_have_count(count)
+        assert menu_offsets==[0,30,60], (section,menu_offsets)
+        assert options.evaluate_all("opts=>opts.map(o=>o.value)") == [p["id"] for p in expected]
+        expect(menu.locator('option[value="more"]')).to_have_count(0)
+    # Reenter the same menu with its prior continuation still outstanding.
+    tab("首页")
+    expect(menu.locator('optgroup[label="虚拟项目"] option')).to_have_count(30)
+    menu_offsets.clear()
+    hold("virtual_projects")
+    menu.select_option("more")
+    held()
+    tab("项目")
+    expect(menu.locator('optgroup[label="虚拟项目"] option')).to_have_count(30)
+    tab("首页")
+    menu.evaluate("el=>{el.value='more';el.dispatchEvent(new Event('change'))}")
+    assert menu_offsets == [30,0], menu_offsets
+    release()
+    expect(menu.locator('optgroup[label="虚拟项目"] option')).to_have_count(30)
+    menu.select_option("more")
+    expect(menu.locator('optgroup[label="虚拟项目"] option')).to_have_count(59)
+    assert menu_offsets == [30,0,0,30], menu_offsets
+    print("PASS delayed view switch, obsolete pages/errors, missing and off-page selections, both jump menus 0/30/60")
+
     assert {k for k in calls if k.startswith("virtual_")}==endpoints.keys() and len(endpoints)==13,calls
     assert source()==before and not faults, faults
     print("PASS 13 RPCs, 4 successful and 4 rejected desktop actions, sealed source contents",flush=True)

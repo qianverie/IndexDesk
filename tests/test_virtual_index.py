@@ -1,9 +1,11 @@
 from contextlib import ExitStack, closing
 import ctypes
+import hashlib
 import inspect
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -13,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from desktop import Desktop
-from virtual_index import VirtualIndex
+from virtual_index import VirtualIndex, slot
 from virtual_scan import directory_entries, fixed_volumes
 
 
@@ -407,6 +409,173 @@ class VirtualTreeTests(unittest.TestCase):
         self.assertEqual(projects["浮光舟"],21)
         self.assertNotIn("Kit",projects)
 
+    def inactive_path(self):
+        index = self.api._virtual
+        with index.settings_db() as prefs:
+            return index.slot_path(1 - slot(prefs)[0])
+
+    def slot_usage(self, path):
+        with closing(sqlite3.connect(path)) as db:
+            count = db.execute("SELECT count(*) FROM directory").fetchone()[0]
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        return sum(p.stat().st_size for p in (path, Path(str(path)+"-wal")) if p.exists()), count
+
+    def assert_reclaimed(self, path, before, label):
+        after = self.slot_usage(path)
+        print(f"{label}: bytes/records {before} -> {after}", flush=True)
+        self.assertLess(after[0], before[0])
+        self.assertGreater(before[1], 0)
+        self.assertEqual(after[1], 0)
+        guard = self.api._virtual._claim()
+        self.assertIsNotNone(guard)
+        guard.close()
+
+    def test_full_after_committed_batches_and_reclaim_retry(self):
+        original = self.make(self.c, "original.txt", b"old")
+        self.refresh()
+        index = self.api._virtual
+        path = self.inactive_path()
+        usage = []
+        def fill(db, *args):
+            for batch in range(4):
+                db.executemany("INSERT INTO directory VALUES (?,zeroblob(16384))",
+                               [(f"staging-{batch}-{i}",) for i in range(8)])
+                db.commit()
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            usage.append(self.slot_usage(path))
+            pages = db.execute("PRAGMA page_count").fetchone()[0]
+            db.execute(f"PRAGMA max_page_count={pages}")
+            try:
+                db.execute("INSERT INTO directory VALUES ('overflow',zeroblob(1048576))")
+            except sqlite3.OperationalError:
+                if retry:
+                    blocker.execute("BEGIN IMMEDIATE")
+                raise
+        with index.database() as reader:
+            for retry in (False, True):
+                with ExitStack() as stack:
+                    stack.enter_context(patch("virtual_index.scan", side_effect=fill))
+                    stack.enter_context(self.assertLogs("virtual_index", level="ERROR"))
+                    blocker = stack.enter_context(closing(sqlite3.connect(path, check_same_thread=False)))
+                    self.call("refresh")
+                    until = time.monotonic()+10
+                    while (state := self.call("status"))["state"] in ("scanning","grouping"):
+                        self.assertLess(time.monotonic(), until)
+                        time.sleep(.01)
+                    self.assertIn("SQLITE_FULL", state["error"])
+                    self.assertEqual(state["reclaimPending"], "replace" if retry else None)
+                    if retry:
+                        self.assertEqual(self.slot_usage(path), usage[-1])
+                self.assertFalse(self.call("status")["reclaimPending"])
+                self.assert_reclaimed(path, usage[-1], "SQLITE_FULL retry="+str(retry))
+                self.assertEqual(reader.execute("SELECT path FROM item").fetchone()[0], str(original))
+                self.assertEqual(reader.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+            self.refresh()
+
+    def test_retired_reader_survives_failed_reuse_and_checkpoint_retry(self):
+        old = self.make(self.c, "first.txt", b"a")
+        self.refresh()
+        index = self.api._virtual
+        with index.database() as reader:
+            self.make(self.c, "second.txt", b"b")
+            self.refresh()
+            self.assertEqual(self.call("items")["total"],2)
+            retired = self.inactive_path()
+            with patch("virtual_index.scan",side_effect=sqlite3.OperationalError("stopped")), self.assertLogs("virtual_index"):
+                self.call("refresh")
+                until = time.monotonic()+10
+                while (state := self.call("status"))["state"] in ("scanning","grouping"):
+                    self.assertLess(time.monotonic(),until)
+                    time.sleep(.01)
+            self.assertEqual(state["reclaimPending"],"checkpoint")
+            wal = Path(str(retired)+"-wal")
+            size = wal.stat().st_size
+            self.assertEqual(self.call("status")["reclaimPending"],"checkpoint")
+            self.assertEqual(wal.stat().st_size,size)
+            self.assertEqual([r[0] for r in reader.execute("SELECT path FROM item")],[str(old)])
+            self.assertEqual(reader.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+        self.assertIsNone(self.call("status")["reclaimPending"])
+        self.assertEqual(self.slot_usage(retired)[1],0)
+        self.assertEqual(self.call("items")["total"],2)
+
+    @staticmethod
+    def legacy_id(root):
+        return "engineering-"+hashlib.sha256(str(root).casefold().encode("utf8")).hexdigest()[:32]
+
+    def test_engineering_legacy_identity_and_casefold_collision(self):
+        from virtual_topics import project_id
+        old = self.make(self.c, "Straße/package.json", b"").parent
+        external = self.make(self.d, "external.txt", b"")
+        self.refresh()
+        new_id = self.call("projects")["items"][0]["id"]
+        legacy = self.legacy_id(old)
+        self.assertEqual(legacy, self.legacy_id(self.c/"Strasse"))
+        self.assertNotEqual(project_id("engineering",str(old)),project_id("engineering",str(self.c/"Strasse")))
+        with self.api._virtual.settings_db() as prefs:
+            published = self.api._virtual.slot_path(slot(prefs)[0])
+        with closing(sqlite3.connect(published)) as db, db:
+            db.execute("DROP TABLE engineering_identity")
+            for table, field in (("project","id"),("item","project_id"),("project_distribution","project_id")):
+                db.execute(f"UPDATE {table} SET {field}=? WHERE {field}=?", (legacy,new_id))
+        self.call("edit","assign",legacy,str(external))
+        sibling = self.make(self.c, "Strasse/package.json", b"").parent
+        for _ in range(2):
+            self.restart()
+            self.refresh()
+            groups = {p["title"]:p["id"] for p in self.call("projects")["items"]}
+            self.assertEqual(groups["Straße"], legacy)
+            self.assertNotEqual(groups["Strasse"], legacy)
+            self.assertEqual({i["path"] for i in self.call("project",legacy)["items"]},
+                             {str(old),str(old/"package.json"),str(external)})
+            self.assertEqual({i["path"] for i in self.call("project",groups["Strasse"])["items"]},
+                             {str(sibling),str(sibling/"package.json")})
+
+    def test_unbound_historical_assignment_stays_separate_from_new_roots(self):
+        external = self.make(self.d, "external.txt", b"")
+        for name in ("Straße", "Strasse"):
+            self.make(self.c, name+"/package.json", b"")
+        legacy = self.legacy_id(self.c/"Straße")
+        with self.api._virtual.settings_db() as db:
+            db.execute("INSERT INTO changes(id,title) VALUES (?,?)", (legacy,"历史分组"))
+            db.execute("INSERT INTO overrides(path,assigned) VALUES (?,?)", (str(external),legacy))
+        self.refresh()
+        projects = {p["title"]:p["id"] for p in self.call("projects")["items"]}
+        self.assertEqual(set(projects), {"历史分组","Straße","Strasse"})
+        self.assertEqual(len(set(projects.values())),3)
+        self.assertEqual([r["path"] for r in self.call("project",legacy)["items"]],[str(external)])
+        self.call("edit","assign",projects["Straße"],str(external))
+        self.assertTrue(any(r["manualAssignment"] for r in self.call("project",projects["Straße"])["items"]))
+
+    def test_copy_path_without_native_window(self):
+        p = self.make(self.c, "copy.txt", b"")
+        self.refresh()
+        self.api._window = None
+        self.assertEqual(self.api.virtual_action("copy_path",str(p))["error"]["code"], "unavailable")
+
+    def test_copy_path_native_invoke_failure_and_success(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        p = self.make(self.c, "copy.txt", b"")
+        self.refresh()
+        self.api._window = Mock()
+        invoke = self.api._window.native.Invoke
+        # CLR initialization sets the current thread's COM apartment. Keep
+        # the test runner thread available for subsequent Shell STA tests.
+        def exercise():
+            import clr
+            from System.Reflection import TargetInvocationException
+            from System import Exception as ClrException
+            invoke.side_effect = TargetInvocationException(ClrException("clipboard busy"))
+            self.assertEqual(self.api.virtual_action("copy_path",str(p))["error"]["code"], "unavailable")
+            invoke.side_effect = lambda action: action()
+            clipboard = Mock()
+            with patch.dict(sys.modules, {"System.Windows.Forms":SimpleNamespace(Clipboard=clipboard)}):
+                self.assertEqual(self.call("action","copy_path",str(p))["path"], str(p))
+            clipboard.SetText.assert_called_once_with(str(p))
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            executor.submit(exercise).result()
+
     def test_interruption_after_committed_batch(self):
         self.make(self.c, "initial.txt", b"")
         before = self.refresh()
@@ -434,10 +603,14 @@ time.sleep(20)
             proc = subprocess.run([sys.executable,"-B","-c",script,str(self.state),str(self.c)],
                                   creationflags=subprocess.CREATE_NO_WINDOW, timeout=30, check=False)
             self.assertEqual(proc.returncode,79)
+            abandoned = self.inactive_path()
+            usage = self.slot_usage(abandoned)
             self.restart()
             self.assertEqual(self.call("status")["state"],"interrupted")
             self.assertEqual(self.call("summary")["snapshot"]["jobId"],before["jobId"])
             self.assertEqual(self.call("items")["total"],1)
+            self.assert_reclaimed(abandoned, usage, "interruption")
+            self.assertEqual(reader.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.refresh()
             self.assertEqual(reader.execute("SELECT count(*) FROM item").fetchone()[0],1)
         self.assertEqual(self.call("items",{"extension":"pdf"})["total"],140)

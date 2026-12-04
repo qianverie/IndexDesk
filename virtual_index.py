@@ -10,6 +10,7 @@ import uuid
 
 from catalog import enable_wal
 from virtual_scan import fixed_volumes, scan
+from virtual_topics import remember_engineering_ids
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS directory(path TEXT PRIMARY KEY, signature BLOB);
@@ -184,10 +185,36 @@ class VirtualIndex:
             raise
         return guard
 
+    def _reclaim_unpublished(self, prefs, pending=None):
+        # The caller owns the job lease. Always consult the committed pointer,
+        # even after an exception which could have followed publication.
+        active, _ = slot(prefs)
+        path = self.slot_path(1 - active)
+        if not path.exists():
+            return None
+
+        def progress(status, remaining, total):
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise sqlite3.OperationalError("retired inventory busy")
+        try:
+            with closing(sqlite3.connect(path, timeout=0)) as retired:
+                if pending != "checkpoint":
+                    with closing(sqlite3.connect(":memory:")) as blank:
+                        blank.executescript(SCHEMA)
+                        blank.backup(retired, progress=progress)
+                    pending = "checkpoint"
+                # A reader may still pin the retired generation. Avoid further
+                # WAL writes while waiting for that reader to release its pages.
+                if retired.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                    return "checkpoint"
+        except sqlite3.Error:
+            return pending or "replace"
+        return None
+
     def status(self):
         with self.settings_db() as db:
             state = read_setting(db, "job", IDLE)
-            if state["state"] in ("scanning", "grouping"):
+            if state["state"] in ("scanning", "grouping") or state.get("reclaimPending"):
                 # A dead process releases the SQLite lease and rolls back its inventory transaction.
                 guard = self._claim()
                 if guard is not None:
@@ -198,6 +225,8 @@ class VirtualIndex:
                                 committed = self.snapshot(published).get("jobId") == state["jobId"]
                             state.update(state="done" if committed else "interrupted",
                                          error="" if committed else "刷新进程已退出")
+                        if state["state"] in ("done", "interrupted", "failed"):
+                            state["reclaimPending"] = self._reclaim_unpublished(db, state.get("reclaimPending"))
                             put(db, "job", state)
                             db.commit()
             return state
@@ -248,6 +277,8 @@ class VirtualIndex:
                     db.execute("PRAGMA foreign_keys=ON")
                     db.execute("PRAGMA recursive_triggers=ON")
                     db.execute("PRAGMA temp_store=MEMORY")
+                    remember_engineering_ids(db)
+                    db.commit()
                     if db.execute("SELECT 1 FROM sqlite_master WHERE name='path_search'").fetchone():
                         db.executescript("""
                             DROP TRIGGER index_path; DROP TRIGGER forget_path; DROP TABLE path_search;
@@ -258,17 +289,6 @@ class VirtualIndex:
                     db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
                 with self.settings_db() as prefs:
                     put(prefs, "published", [target, state["jobId"]])
-                # Retire the previous generation using SQLite's own WAL locks.
-                # Readers already holding it keep their original pages. A crash
-                # here only defers space reclamation until the slot is reused.
-                try:
-                    with (closing(sqlite3.connect(":memory:")) as blank,
-                          closing(sqlite3.connect(self.slot_path(active))) as retired):
-                        blank.executescript(SCHEMA)
-                        blank.backup(retired)
-                        retired.execute("PRAGMA wal_checkpoint(PASSIVE)")
-                except sqlite3.Error:
-                    pass  # The generation pointer has already committed.
                 state.update(state="done", drive="")
             except Exception as exc:
                 # Status is safe for telemetry: never include a source path.
@@ -276,6 +296,7 @@ class VirtualIndex:
                 import logging
                 logging.getLogger(__name__).exception("虚拟索引刷新失败")
             with self.settings_db() as db:
+                state["reclaimPending"] = self._reclaim_unpublished(db)
                 put(db, "job", state)
 
     def snapshot(self, db):

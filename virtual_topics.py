@@ -84,8 +84,26 @@ def prefix(left, right):
     return title
 
 
+def _hashed_id(kind, key):
+    return kind + "-" + hashlib.sha256(key.encode("utf8")).hexdigest()[:32]
+
+
 def project_id(kind, key):
-    return kind + "-" + hashlib.sha256(key.casefold().encode("utf8")).hexdigest()[:32]
+    # Separate new roots from all historical IDs, including orphaned manual
+    # assignments whose original anchor was absent at the time of migration.
+    identity = "root\0" + ntpath.normcase(key) if kind == "engineering" else key.casefold()
+    return _hashed_id(kind, identity)
+
+
+def remember_engineering_ids(db):
+    # Capture the last published spelling before incremental scanning removes
+    # any old items. Carry these bindings across later disappearance/reentry.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='engineering_identity'").fetchone():
+        return
+    db.execute("CREATE TABLE engineering_identity(root TEXT PRIMARY KEY, pid TEXT UNIQUE)")
+    for root, pid in db.execute("SELECT DISTINCT engineering,project_id FROM item WHERE engineering<>''"):
+        if pid == _hashed_id("engineering", root.casefold()):
+            db.execute("INSERT INTO engineering_identity VALUES (?,?)", (ntpath.normcase(root), pid))
 
 
 def build_projects(db):
@@ -150,7 +168,9 @@ def build_projects(db):
     engineering = list(db.execute("SELECT DISTINCT engineering FROM item WHERE engineering<>''"))
     db.execute("CREATE TEMP TABLE engineering(root TEXT PRIMARY KEY, pid TEXT)")
     for root, in engineering:
-        pid = project_id("engineering", root)
+        key = ntpath.normcase(root)
+        row = db.execute("SELECT pid FROM engineering_identity WHERE root=?", (key,)).fetchone()
+        pid = row[0] if row else project_id("engineering", root)
         db.execute("INSERT INTO engineering VALUES (?,?)", (root, pid))
         db.execute("INSERT INTO project VALUES (?,?,'engineering',0)", (pid, ntpath.basename(root) or root))
     db.execute("""WITH owners AS MATERIALIZED (

@@ -2,7 +2,7 @@
 const virtualCategories = ["文档表格","图片视觉","音视频","业务文件夹","代码脚本","压缩与安装包","其他"];
 async function virtualCall(method, ...args) {
   const result = await api()["virtual_" + method](...args);
-  if (!result?.ok) throw Error(result?.error?.message || "全盘索引暂不可用");
+  if (!result?.ok) throw Object.assign(Error(result?.error?.message || "全盘索引暂不可用"), {code:result?.error?.code});
   return result.data;
 }
 
@@ -47,9 +47,9 @@ window.mountVirtualTree = function(root, c) {
   });
   sizes.observe($(".vt-list"));sizes.observe($(".vt-tree"));
   const message=(t,error=false)=>c.notify(t,error);
-  function guarded(work) {
+  async function guarded(work) {
     const life=epoch;
-    Promise.resolve().then(work).catch(e=>{if(visible && life===epoch)message(e.message,true);});
+    try{await work();}catch(e){if(visible && life===epoch)message(e.message,true);}
   }
   function heading() {
     $("[data-context]").textContent=modes[mode];
@@ -96,14 +96,21 @@ window.mountVirtualTree = function(root, c) {
       data=mode==="projects"?await virtualCall("projects",{keyword:projectSearch},start,projectLimit):
         await virtualCall(mode,{visibility:filters.visibility||"visible"});
     }catch(e){
-      if(ticket===treeTicket && visible)$(".vt-tree").textContent=e.message;
+      if(ticket===treeTicket && visible){
+        const pendingSelection=firstProject;
+        firstProject=false;
+        $(".vt-tree").textContent=e.message;
+        return pendingSelection;
+      }
       return;
     }
     if(ticket!==treeTicket || !visible)return;
     if(mode==="projects"){
       projects=more?projects.concat(data.items):data.items;
-      if(firstProject){project=projects[0]||null;firstProject=false;}
+      const choseInitialProject=firstProject;
+      if(choseInitialProject){project=projects[0]||null;firstProject=false;}
       projectTree(data.total);
+      return choseInitialProject;
     }else facetTree(data);
   }
   function entry(row,i) {
@@ -114,18 +121,31 @@ window.mountVirtualTree = function(root, c) {
       <div class="vt-origin"><b>${esc(row.drive)} · ${esc(row.location)}</b><span data-original title="${path}">${path}</span></div></div>
       <div class="vt-actions">${residual?"":button(row.kind==="folder"?"open_directory":"open_file","打开")}${button("locate","定位")}${button("copy_path","复制路径")}${residual?"":button("options","管理")}</div></article>`;
   }
-  async function loadPage() {
-    const ticket=++pageTicket, f={...filters,...picked};
+  function clearPage() {
     heading(); page=null;
     $(".vt-list").replaceChildren();$(".vt-chips").replaceChildren();
     $("[data-total]").textContent="";$("[data-v-range]").textContent="正在读取…";
     $('[data-v="prev"]').disabled=$('[data-v="next"]').disabled=true;
+  }
+  async function loadPage() {
+    const ticket=++pageTicket, view=mode, id=project?.id, start=offset, f={...filters,...picked};
+    const current=()=>visible && ticket===pageTicket && view===mode && id===project?.id && start===offset;
+    clearPage();
+    if(view==="projects" && firstProject)return;
     let data;
     try{
-      data=mode==="projects"&&project?await virtualCall("project",project.id,f,offset,pageSize):
+      data=view==="projects"&&id?await virtualCall("project",id,f,start,pageSize):
         mode==="residue"?await virtualCall("residue",days,f,offset,pageSize):await virtualCall("items",f,offset,pageSize);
-    }catch(e){if(ticket===pageTicket && visible){$("[data-v-range]").textContent=e.message;}return;}
-    if(ticket!==pageTicket || !visible)return;
+    }catch(e){
+      if(!current())return;
+      if(view==="projects" && id && e.code==="not_found"){
+        reset("projects");
+        return reload();
+      }
+      $("[data-v-range]").textContent=e.message;
+      return;
+    }
+    if(!current() || data.project?.id!==id || data.offset!==start)return;
     page=data;
     if(data.project){
       project=data.project;heading();
@@ -190,13 +210,13 @@ window.mountVirtualTree = function(root, c) {
   }
   async function reload(){
     const before=pageTicket, tree=treeTicket+1;
-    await loadTree();
-    if(visible && tree===treeTicket && before===pageTicket)await loadPage();
+    const choseInitialProject=await loadTree();
+    if(visible && tree===treeTicket && (choseInitialProject || before===pageTicket))await loadPage();
   }
   function reset(next){
     ++intent;++pageTicket;++treeTicket;clearTimeout(searchTimer);clearTimeout(treeTimer);
     mode=next;project=null;firstProject=false;projectSearch="";picked={};filters={};offset=0;expanded.clear();
-    $(".vt-tree").replaceChildren();$(".vt-list").replaceChildren();$(".vt-chips").replaceChildren();page=null;
+    $(".vt-tree").replaceChildren();clearPage();
     syncFilters();tools();
   }
   function selectPage(){++intent;offset=0;syncFilters();return loadPage();}
@@ -293,6 +313,7 @@ window.mountVirtualTree = function(root, c) {
     }
     if(v==="subtype"){filters.subtype=filters.subtype===b.dataset.value?"":b.dataset.value||"";return selectPage();}
     if(v==="next"||v==="prev"){
+      if(!page || b.disabled)return;
       const ticket=++intent;offset+=v==="next"?pageSize:-pageSize;
       await loadPage();
       if(visible && ticket===intent && document.activeElement===document.body){
@@ -366,7 +387,7 @@ window.mountVirtualTree = function(root, c) {
       if(on===visible)return;
       visible=on;host.hidden=!on;++epoch;++treeTicket;++pageTicket;++summaryTicket;++intent;
       clearTimeout(statusTimer);clearTimeout(treeTimer);clearTimeout(searchTimer);running=false;
-      if(on){offset=0;guarded(enter);}else closeDialog();
+      if(on){offset=0;clearPage();guarded(enter);}else closeDialog();
     },
     dispose(){sizes.disconnect();this.show(false);window.removeEventListener("virtual-rules-saved",onRules);}
   };

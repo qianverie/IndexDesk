@@ -1908,27 +1908,43 @@ window.themeHost.register("bento",(root,c)=>{
   const storage=mountBentoStorage(root,c);
   const organizer=window.mountVirtualTree(root,c);
   const jumpMenus=[...root.querySelectorAll("[data-virtual-jump]")];
+  const jumpRequests=new WeakMap();
   let jumpVersion=0, jumpSection="";
   function updateJumps(section){
     if(jumpSection===section)return;
     jumpSection=section;const ticket=++jumpVersion;
     if(!section)return;
     const menu=jumpMenus[section==="项目"?1:0];
-    let list=[];
-    async function loadProjects(append){
-      const result=await virtualCall("projects",null,append?list.length:0,30);
+    menu.innerHTML='<option value="">全盘分类…</option>';
+    const projectsById=new Map();
+    let offset=0, loading=false;
+    async function loadProjects(){
+      if(loading)return;
+      loading=true;
+      let result;
+      try{
+        const prior=jumpRequests.get(menu);
+        if(prior)await prior.catch(()=>{});
+        if(ticket!==jumpVersion)return;
+        const request=virtualCall("projects",null,offset,30);
+        jumpRequests.set(menu,request);
+        try{result=await request;}finally{jumpRequests.delete(menu);}
+      }
+      finally{loading=false;}
       if(ticket!==jumpVersion)return;
-      list=append?list.concat(result.items):result.items;
+      offset+=result.items.length;
+      for(const p of result.items)projectsById.set(p.id,p);
       menu.innerHTML='<option value="">全盘分类…</option><optgroup label="大类">'+virtualCategories.map(v=>`<option>${v}</option>`).join("")+
-        '</optgroup><optgroup label="虚拟项目">'+list.map(p=>`<option value="${c.safe(p.id)}">${c.safe(p.title)}</option>`).join("")+
-        '</optgroup>'+(list.length<result.total?'<option value="more">加载更多项目…</option>':'');
+        '</optgroup><optgroup label="虚拟项目">'+[...projectsById.values()].map(p=>`<option value="${c.safe(p.id)}">${c.safe(p.title)}</option>`).join("")+
+        '</optgroup>'+(offset<result.total?'<option value="more">加载更多项目…</option>':'');
     }
     menu.onchange=()=>{
       const value=menu.value;menu.selectedIndex=0;
-      if(value==="more"){loadProjects(true).catch(c.report);return;}
-      if(value){organizer.target(list.find(p=>p.id===value)||{category:value});openOrganizer();}
+      if(value==="more"){loadProjects().catch(e=>{if(ticket===jumpVersion)c.report(e);});return;}
+      const target=projectsById.get(value)||(virtualCategories.includes(value)?{category:value}:null);
+      if(target){organizer.target(target);openOrganizer();}
     };
-    loadProjects(false).catch(e=>{if(ticket===jumpVersion)c.report(e);});
+    loadProjects().catch(e=>{if(ticket===jumpVersion)c.report(e);});
   }
   function openOrganizer(){view("整理");}
   $("[data-open-organizer]").onclick=openOrganizer;

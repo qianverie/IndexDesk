@@ -373,7 +373,12 @@ class VirtualAPI:
             if not row:
                 raise KeyError(path)
         if action == "copy_path":
-            self._clipboard(str(selected))
+            try:
+                self._clipboard(str(selected))
+            except Exception as exc:
+                # WinForms may wrap clipboard and disposed-window errors in
+                # CLR exceptions which do not inherit from Python OSError.
+                raise OSError("原生剪贴板不可用") from exc
         else:
             if not any(selected.is_relative_to(root) for _, root in self._virtual.volumes()):
                 raise PermissionError()

@@ -236,6 +236,58 @@ def audit(base, output):
         target("a.txt", "a (1).txt")
         verify_selection(61, False)
         shot("row-60-unchecked")
+        # Occupy the old preview name so a fresh 61-file calculation is observable.
+        occupied = destination/"a (1).txt"
+        occupied.write_text("occupied during retry")
+        page.evaluate("""()=>{
+            const original=window.bridge;
+            window.targetRequests=[];
+            window.bridge=(method,args)=>{
+                if(method==='organizer_targets'){
+                    targetRequests.push(Object.values(args[0]).flat());
+                    if(targetRequests.length===1)
+                        return new Promise((_,reject)=>window.rejectTargets=()=>reject(Error('obsolete targets')));
+                    window.bridge=original;
+                }
+                return original(method,args);
+            };
+        }""")
+        page.keyboard.press("Space")
+        page.wait_for_function("()=>!!window.rejectTargets")
+        verify_selection(62, True, ready=False)
+        page.keyboard.press("Space")
+        verify_selection(61, False, ready=False)
+        page.evaluate("window.rejectTargets()")
+        page.wait_for_function("""()=>targetRequests.length===2 ||
+            savedSelection.box.getRootNode().querySelector('[data-selection-error]')""")
+        requests = page.evaluate("targetRequests")
+        assert [len(ids) for ids in requests] == [62, 61], [len(ids) for ids in requests]
+        excluded_id = box.get_attribute("data-file")
+        assert requests[1] == [i for i in requests[0] if i != excluded_id]
+        target("a.txt", "a (2).txt")
+        verify_selection(61, False)
+        expect(page.locator("[data-selection-error]")).to_have_count(0)
+        shot("row-60-stale-failure-recovered")
+        print("PASS stale 62-file failure retried latest 61 files and updated collision target", flush=True)
+        occupied.unlink()
+        page.evaluate("""()=>{
+            const original=window.bridge;
+            window.bridge=(method,args)=>{
+                if(method==='organizer_targets'){
+                    window.bridge=original;
+                    return Promise.reject(Error('latest targets failed'));
+                }
+                return original(method,args);
+            };
+        }""")
+        page.keyboard.press("Space")
+        expect(page.locator("[data-selection-error]")).to_have_text("latest targets failed")
+        verify_selection(62, True, ready=False)
+        page.keyboard.press("Space")
+        target("a.txt", "a (1).txt")
+        verify_selection(61, False)
+        expect(page.locator("[data-selection-error]")).to_have_count(0)
+        print("PASS latest failure kept apply locked until the next selection succeeded", flush=True)
         page.keyboard.press("Space")
         target("a.txt", "a (2).txt")
         verify_selection(62, True)

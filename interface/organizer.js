@@ -119,12 +119,15 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     },{root:host.querySelector(".right-body")});
     host.querySelectorAll("[data-thumb]").forEach(el=>observer.observe(el));
   }
-  async function updateTargets(){
-    targetsReady=false;
+  function targetSelection(){
     const selection={};
     for(const group of snap.proposals){
       if(!recycleGroups.has(group.id))selection[group.id]=chosen(group).map(f=>f.id);
     }
+    return selection;
+  }
+  async function updateTargets(selection=targetSelection()){
+    targetsReady=false;
     const targets=await api().organizer_targets(selection);
     for(const group of snap.proposals){
       for(const file of group.items)file.target=targets[file.id]||"";
@@ -139,7 +142,13 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   async function syncFileTargets(){
     do{
       pendingFileSelection=false;
-      await updateTargets();
+      const selection=targetSelection();
+      try{
+        await updateTargets(selection);
+      }catch(error){
+        if(!pendingFileSelection && JSON.stringify(selection)===JSON.stringify(targetSelection()))throw error;
+        pendingFileSelection=true;
+      }
     }while(pendingFileSelection);
     const group=current();
     const paths=new Map(group.items.map(f=>[f.id,targetPath(f,group)]));

@@ -44,7 +44,7 @@ MODEL_BUFFER = "模型缓冲区"
 MODEL_MATERIAL = "OBJ 声明的材质"
 SUPPORT_REFERENCES = {MODEL_BUFFER, MODEL_MATERIAL, WEB_FONT, *MODEL_SUPPORT, *(BLEND_LABELS[key] for key in (b"LI",b"VF",b"CF"))}
 PARSERS = DEPENDENCY_PARSERS | DOCUMENTS
-SCAN_VERSION = "18"
+SCAN_VERSION = "19"
 ASSET_EXTENSIONS = {extension for extension,kind in FILE_TYPES.items()
                     if kind in {"图片","视频","音频","三维与 CAD","压缩文件"}} | {"bin","mtl"}
 MEDIA_TYPES = {"图片","视频","音频"}

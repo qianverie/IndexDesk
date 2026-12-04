@@ -51,7 +51,7 @@ def audit(base, output):
     page_html = base/"app.html"
     page_html.write_text(desktop.page_html(organizer=True),encoding="utf8")
     rpc_names = {"preferences","summary","page","dashboard","organizer_workspace","organizer_thumbnail",
-                 "organizer_config","organizer_execute","organizer_undo","organizer_history","organizer_open_destination"}
+                 "index_settings","organizer_targets","organizer_config","organizer_execute","organizer_undo","organizer_history","organizer_open_destination"}
     picked = []
     opened = []
     undo_calls = []
@@ -142,6 +142,22 @@ def audit(base, output):
         assert len(list((base/"归档").rglob("*.*")))==12 and not list(desktop_dir.iterdir())
         verify_sizes("completed")
         shot("03-indexdesk2-zen")
+        page.locator(".top [data-action=settings]").click()
+        page.locator("#settings[open]").wait_for()
+        assert not page.locator('[data-do=last]').is_visible()
+        assert page.locator('[data-do=last]').is_disabled()
+        shot("settings-blocks-undo")
+        page.keyboard.press("Control+z")
+        page.locator("#settings [data-cancel-settings]").click()
+        assert undo_calls == []
+        assert len(list((base/"归档").rglob("*.*"))) == 12 and not list(desktop_dir.iterdir())
+        print("PASS settings Ctrl+Z issued zero undo calls and kept all 12 archived files",flush=True)
+        page.locator(".top [data-action=theme]").click()
+        page.locator("#theme-dialog[open]").wait_for()
+        page.keyboard.press("Control+z")
+        page.keyboard.press("Escape")
+        page.locator("#theme-dialog").wait_for(state="hidden")
+        assert not undo_calls and page.locator('[data-do=last]').is_enabled()
         click("openRoot")
         assert opened==[base/"归档"]
         click("history")
@@ -153,6 +169,43 @@ def audit(base, output):
         assert len(list(desktop_dir.iterdir()))==12 and not (base/"归档").exists()
         click("history")
         page.locator(".cat-stack-card").wait_for()
+        # Compare both selection states against the bytes actually published.
+        destination=base/"归档"/"文档"
+        destination.mkdir(parents=True)
+        (destination/"a.txt").write_text("occupied")
+        names=["a (1).txt","a.txt","b.txt"]
+        for name in names:
+            (downloads/name).write_text(name)
+        click("downloads")
+        def target(name,expected):
+            row=page.get_by_label("选择 "+name,exact=True).locator("..")
+            row.locator('[data-target-path]').filter(has_text=expected).wait_for()
+            assert Path(row.locator('[data-target-path]').get_attribute("title")).name==expected
+        for include in (False,True):
+            click("all")
+            box=page.get_by_label("选择 a (1).txt",exact=True)
+            target("a.txt","a (2).txt")
+            box.uncheck()
+            target("a.txt","a (1).txt")
+            if include:
+                box.check()
+                target("a.txt","a (2).txt")
+                target("a (1).txt","a (1).txt")
+            target("b.txt","b.txt")
+            shot("collision-all" if include else "collision-subset")
+            click("apply")
+            page.get_by_role("heading",name="整理完成").wait_for()
+            expected={"a.txt":"occupied","a (1).txt":"a.txt","b.txt":"b.txt"}
+            if include: expected.update({"a (1).txt":"a (1).txt","a (2).txt":"a.txt"})
+            assert {p.name:p.read_text() for p in destination.iterdir()}==expected
+            assert {p.name:p.read_text() for p in downloads.iterdir()}==({} if include else {"a (1).txt":"a (1).txt"})
+            page.keyboard.press("Control+z")
+            page.locator(".file-list").wait_for()
+            assert {p.name:p.read_text() for p in downloads.iterdir()}=={name:name for name in names}
+        for name in names:
+            (downloads/name).unlink()
+        click("desktop")
+        print("PASS selected collision targets match published bytes in both subsets; visible Ctrl+Z restores both batches",flush=True)
         # Exercise all eight groups, then the two-group layout and a real subset move.
         for name in ("肖像.jpg","录音.wav","样本.xyz","春季交付.txt"):
             (desktop_dir/name).write_bytes(b"sample")

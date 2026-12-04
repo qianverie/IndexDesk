@@ -42,6 +42,7 @@ def default_roots(data):
     except (OSError, ValueError, TypeError, KeyError):
         pass
     paths.append(archive)
+    fixed = set(paths)
     if not remote_root(home):
         try:
             with os.scandir(home) as entries:
@@ -55,7 +56,14 @@ def default_roots(data):
                         paths.append(folder)
         except OSError:
             pass
-    return [{"path": str(p), "enabled": True} for p in dict.fromkeys(paths) if p.is_absolute() and not remote_root(p)]
+    rows = []
+    for path in dict.fromkeys(paths):
+        if path.is_absolute() and not remote_root(path):
+            row = {"path": str(path), "enabled": True}
+            if path not in fixed:
+                row["manual"] = False
+            rows.append(row)
+    return rows
 
 
 def root_options(data):
@@ -77,6 +85,8 @@ def save_roots(data, rows, prefer_native=True, *, expected=None):
                 or any(":" in part for part in path.parts[1:])):
             raise ValueError("请选择本机磁盘或绝对目录")
         unique[path] = {"path": str(path), "enabled": row["enabled"]}
+        if isinstance(row.get("manual"), bool):
+            unique[path]["manual"] = row["manual"]
     with index_writer(data, "index-config-job.sqlite3"):
         if expected is not None and expected != root_options(data):
             return

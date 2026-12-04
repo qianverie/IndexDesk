@@ -211,11 +211,11 @@ class Desktop:
                 saved = native_index.root_options(self._catalog.data)
                 if saved["preferNative"]:
                     ready = mode == "native" and saved["roots"] == json.loads(meta.get("native_selection", "[]"))
-        if check_connection and mode == "everything":
+        if check_connection:
             with self._lock:
                 source = self._source
                 job_id = self._job["id"] if self._job["status"] != "running" else None
-            connected = source.probe()
+            connected = source.has_tool() and source.probe()
             with self._lock:
                 if source is self._source and self._job["id"] == job_id:
                     self._everything_connected = connected
@@ -1068,6 +1068,12 @@ class Desktop:
             groups = [{**group, "items":self._organizer.detail(group["id"], reserved)} for group in snap["proposals"]]
             return {**snap, "proposals":groups}
 
+    def organizer_targets(self, selection):
+        with self._organizer.lock:
+            reserved = set()
+            return {row["id"]: row["target"] for group, ids in selection.items()
+                    for row in self._organizer.detail(group, reserved, set(ids))}
+
     def organizer_history(self):
         return self._organizer.history()
 
@@ -1376,8 +1382,15 @@ class Desktop:
 
     def index_settings(self):
         meta = self._catalog.metadata()
-        return {"roots": native_index.root_options(self._catalog.data)["roots"], "drives": drive_roots(),
-                "defaultRoots": [row["path"] for row in native_index.default_roots(self._catalog.data)],
+        defaults = native_index.default_roots(self._catalog.data)
+        discovered = {Path(row["path"]) for row in defaults if row.get("manual") is False}
+        roots = native_index.root_options(self._catalog.data)["roots"]
+        # Older saved rows have no provenance. Keep a newly discovered path
+        # removable when it may have been added by the user before git init.
+        for row in roots:
+            if Path(row["path"]) in discovered:
+                row.setdefault("manual", True)
+        return {"roots": roots, "drives": drive_roots(), "defaultRoots": [row["path"] for row in defaults],
                 "mode": meta.get("index_mode", "everything" if meta.get("time") else "none"),
                 "stats": json.loads(meta.get("native_stats", "{}"))}
 
@@ -1489,8 +1502,7 @@ class Desktop:
         except EverythingExportError:
             self._everything_connected = source.probe()
             raise
-        self._everything_connected = result == "everything" or (result == "cached" and rebuild_only
-                                                                 and meta.get("index_mode") != "native" and source.probe())
+        self._everything_connected = result == "everything" or (source.has_tool() and source.probe())
         snapshot = self._library.snapshot()[0] if result == "cached" else {}
         rebuilt = (result != "cached" or rebuild_only or snapshot.get("catalog_time") != meta.get("time")
                    or not snapshot.get("all_files"))
@@ -1587,7 +1599,7 @@ class Desktop:
                                              background_color=THEMES[self._appearance][1], text_select=True,
                                              frameless=True, easy_drag=False,
                                              hidden=background, focus=not background)
-        self._window.expose(self.organizer_workspace,self.organizer_execute,self.organizer_open_destination,self.organizer_history)
+        self._window.expose(self.organizer_workspace,self.organizer_targets,self.organizer_execute,self.organizer_open_destination,self.organizer_history)
         self._window.expose(self.organizer_scan,self.organizer_detail,self.organizer_apply,self.organizer_undo,
                             self.organizer_dismiss,self.organizer_config,self.organizer_choose_folder,self.organizer_thumbnail)
         self._window.expose(self.cleanup_scan,self.cleanup_inspect,self.cleanup_entry,self.cleanup_keep,self.cleanup_copies,self.cleanup_stop_copies,self.cleanup_apply)

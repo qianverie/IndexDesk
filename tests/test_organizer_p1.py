@@ -468,7 +468,7 @@ class OrganizerP1(unittest.TestCase):
             browser = playwright.chromium.launch(channel="msedge", headless=True, args=["--headless=new","--disable-gpu"])
             page = browser.new_page()
             page.set_content('<main><header class="top"></header><section data-organizer hidden></section></main>')
-            for name in ("organizer_workspace","organizer_config","organizer_execute","organizer_undo","organizer_history"):
+            for name in ("organizer_workspace","organizer_targets","organizer_config","organizer_execute","organizer_undo","organizer_history"):
                 page.expose_function(name, getattr(self.desktop, name))
             page.expose_function("organizer_choose_folder", lambda:str(self.inbox))
             page.evaluate("window.organizer_thumbnail = async () => null")

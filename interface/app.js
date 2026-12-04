@@ -590,7 +590,7 @@ function renderRootDraft(){
     row.append(check,node("span",null,window.themeHost.core.friendlyPath(entry.path)));
     const line=node("div","native-root-line");
     line.append(row);
-    if(!fixedRoots.has(rootKey(entry.path))){
+    if(entry.manual || !fixedRoots.has(rootKey(entry.path))){
       const remove=node("button","remove-root","移除");
       remove.type="button";
       remove.setAttribute("aria-label","移除 "+entry.path);
@@ -605,9 +605,9 @@ function renderRootDraft(){
   }));
 }
 const rootKey=path=>path.replace(/[\\/]+$/,"").toLowerCase();
-function addRootChoice(path,enabled){
+function addRootChoice(path,enabled,manual){
   const existing=rootDraft.find(entry=>rootKey(entry.path)===rootKey(path));
-  if(!existing)rootDraft.push({path,enabled});
+  if(!existing)rootDraft.push(manual===undefined ? {path,enabled} : {path,enabled,manual});
   else if(enabled)existing.enabled=true;
 }
 async function loadRootDraft(session){
@@ -618,7 +618,8 @@ async function loadRootDraft(session){
     const config=await api().index_settings();
     if(session!==settingsSession || !settingsDialog.open)return;
     fixedRoots=new Set([...(config.defaultRoots||[]),...config.drives].map(rootKey));
-    for(const entry of config.roots)addRootChoice(entry.path,entry.enabled);
+    for(const entry of config.roots)addRootChoice(entry.path,entry.enabled,
+      entry.manual ?? !fixedRoots.has(rootKey(entry.path)));
     for(const drive of config.drives)addRootChoice(drive,false);
     rootsSnapshot=JSON.stringify(rootDraft);renderRootDraft();
     const stats=config.stats||{};
@@ -631,7 +632,7 @@ id("add-native-root").onclick=async()=>{
   const session=settingsSession;
   try{
     const path=await api().pick_index_root();
-    if(path && settingsDialog.open && session===settingsSession){addRootChoice(path,true);renderRootDraft();}
+    if(path && settingsDialog.open && session===settingsSession){addRootChoice(path,true,true);renderRootDraft();}
   }catch(error){if(settingsDialog.open && session===settingsSession)sourceError(error.message||String(error));}
 };
 function settingsValues(){
@@ -883,6 +884,8 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
     }
     if(JSON.stringify(rootDraft)!==rootsSnapshot){
       const job=await api().save_index_roots(rootDraft);
+      // Saving a scope already starts a native refresh, including its connection probe.
+      refreshConnection=null;
       rootsSnapshot=JSON.stringify(rootDraft);
       state.activeJob=job.id;
       status(job.message||"正在更新本地索引",true);

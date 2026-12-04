@@ -241,7 +241,7 @@ class Organizer:
                 "bytes":sum(r["size"] for r in group["items"]),
                 "preview":[{"id":r["id"],"name":r["name"]} for r in group["items"][:4]]}
 
-    def detail(self, group, reserved=None):
+    def detail(self, group, reserved=None, selected=None):
         with self.lock:
             current=self.proposals.get(group)
             if not current:raise ValueError("提案已更新，请重新扫描")
@@ -249,6 +249,8 @@ class Organizer:
             if reserved is None:
                 reserved = set()
             for item in current["items"]:
+                if selected is not None and item["id"] not in selected:
+                    continue
                 row = {k:item[k] for k in ("id","name","path","size","reason","canRecycle","project_id") if k in item}
                 if item.get("desk"):
                     target = Path(item["dest"]) / item["name"]

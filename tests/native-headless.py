@@ -248,10 +248,15 @@ def run_ui(api, work, output, report, fixture=False):
     queries = []
     directory_calls = []
     folders = []
+    picked_roots = []
     sections = {}
     report.update(layouts=[], sections=sections, errors=errors, shellRequests=handoffs, denied=denied)
     def rpc(name, args):
         calls[name] += 1
+        if fixture and name == "pick_index_root":
+            return str(picked_roots.pop(0))
+        if fixture and name in {"save_index_roots", "refresh"}:
+            return getattr(api, name)(*args)
         if name=="disk_file_action" and fixture:
             assert args[0]=="copy"
             with patch.object(api,"_clipboard") as clipboard:
@@ -488,11 +493,48 @@ def run_ui(api, work, output, report, fixture=False):
                 exe = make_es(work)
                 with patch("catalog.find_es",return_value=exe):
                     api.configure_index_source(None,None,verify=True)
-                    page.evaluate("loadSummary()")
-                    search.fill(missing+"-wide")
-                    controls(".bento-empty [data-scope=disk]").click()
-                    expect(controls("[data-disk-status]")).to_contain_text("1 项")
-                    assert [missing+"-wide",0] in directory_calls
+                    parent = work/"scope"
+                    child = parent/"Atlas"
+                    child.mkdir(parents=True)
+                    sample = child/"scope-proof.txt"
+                    sample.write_text("fixture")
+                    with patch.dict(os.environ, {"USERPROFILE":str(parent)}):
+                        def settings():
+                            controls(".top [data-action=settings]").click()
+                            expect(controls("#add-native-root")).to_be_enabled()
+                        def save():
+                            controls('#settings button[value=save]').filter(has_text="保存设置").click()
+                            page.wait_for_function("()=>!settingsDialog.open && !state.activeJob")
+                            assert api.job()["status"] == "done", api.job()
+                        settings()
+                        picked_roots.extend([parent, child])
+                        for folder in (parent, child):
+                            controls("#add-native-root").click()
+                            expect(page.get_by_title(str(folder),exact=True)).to_be_visible()
+                        child_row = controls(".native-root-line").filter(has=page.get_by_title(str(child),exact=True))
+                        child_row.locator("input").uncheck()
+                        save()
+                        assert api.page({"kind":"文件","text":sample.name},0)["count"] == 0
+                        subprocess.run(["git","init","--quiet",str(child)],check=True,creationflags=subprocess.CREATE_NO_WINDOW)
+                        assert str(child) in api.index_settings()["defaultRoots"]
+                        saved = next(r for r in api.index_settings()["roots"] if r["path"] == str(child))
+                        assert saved == {"path":str(child),"enabled":False,"manual":True}
+                        settings()
+                        child_row.get_by_role("button",name="移除",exact=False).click()
+                        save()
+                        assert str(child) not in [r["path"] for r in api.index_settings()["roots"]]
+                        assert api.page({"kind":"文件","text":sample.name},0)["count"] == 1
+                        print("PASS disabled manual root remains removable after git init; parent scan restores its file")
+                    for suffix in ("-refresh","-refilter"):
+                        if suffix == "-refilter":
+                            page.evaluate("startRefresh(true)")
+                            page.wait_for_function("()=>!state.activeJob && !requestingRefresh")
+                        assert api.summary()["indexMode"] == "native" and api.summary()["everythingConnected"]
+                        tab("文件")
+                        search.fill(missing+suffix)
+                        controls(".bento-empty [data-scope=disk]").click()
+                        expect(controls("[data-disk-status]")).to_contain_text("1 项")
+                        assert [missing+suffix,0] in directory_calls
             errors.extend(page.evaluate("window.auditErrors || []"))
             assert not errors and not denied,(errors,denied)
         finally:

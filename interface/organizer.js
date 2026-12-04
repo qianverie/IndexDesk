@@ -12,12 +12,18 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   let source="desktop", grouping="project", projectScope=null, days=0, snap, route="", history=false, busy=false, visible=false, message="";
   let batches=[];
   const excluded=new Set(), recycleGroups=new Set();
-  let observer, completed, navigationLocked=false;
+  let observer, completed, navigationLocked=false, targetsReady=false;
   const size = n => n<1024 ? n+" B" : n<1048576 ? (n/1024).toFixed(1)+" KB" : (n/1048576).toFixed(1)+" MB";
   const btn = (action,label,cls="tiny-btn",extra="") => `<button type="button" class="${cls}" data-do="${action}" ${extra}>${label}</button>`;
   const swatch = g => `<span class="swatch-icon tone-${tones[g.category]||"peach"}">${c.icon(symbols[g.category])}</span>`;
   const current = () => snap?.proposals.find(g=>g.route===route);
   const pageBatch = () => batches.find(b=>b.undoable && (completed ? b.id===completed.id : !projectScope));
+  function undoBatch(action, id){
+    const blocker='dialog[open], [role="menu"]:not([hidden]), :popover-open, details[open] > .drop';
+    if(!visible || !host.checkVisibility() || [document,root].some(scope=>
+      [...scope.querySelectorAll(blocker)].some(el=>el.checkVisibility())))return null;
+    return action==="last" ? pageBatch() : history && batches.find(b=>b.id===id && b.undoable);
+  }
   const eligible = (g,f) => !recycleGroups.has(g.id)||f.canRecycle;
   const chosen = g => g.items.filter(f=>eligible(g,f)&&!excluded.has(f.path));
   function navigation(){
@@ -40,7 +46,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   function fileRow(f,gallery,g){
     const available=eligible(g,f);
     const check=`<input type="checkbox" class="${gallery?"gal-check":""}" data-file="${f.id}" aria-label="选择 ${esc(f.name)}" ${available?(excluded.has(f.path)?"":"checked"):"disabled"}>`;
-    const target=recycleGroups.has(g.id)?"Windows 回收站":f.target||g.dest+"\\"+f.name;
+    const target=recycleGroups.has(g.id)?"Windows 回收站":f.target||"留在原位";
     const line=(key,path)=>`<span data-${key}-path title="${esc(path)}">${esc(friendlyPath(path))}</span>`;
     const paths=`<span class="proposal-paths">${line("source",f.path)}<b aria-label="移至">→</b>${line("target",target)}</span>`;
     if(gallery)return `<label class="gal-card"><span class="gal-thumb" data-thumb="${f.id}"><span>暂无预览</span>${check}</span><span class="gal-meta"><span class="gal-name" title="${esc(f.name)}">${esc(f.name)}</span>${paths}<span class="gal-size">${size(f.size)}</span></span></label>`;
@@ -68,7 +74,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     host.querySelector("[data-count]").textContent=count;
     host.querySelector(".sum-size").textContent=size(bytes);
     const apply=host.querySelector('[data-do="apply"]');
-    apply.disabled=!count;
+    apply.disabled=!count || !targetsReady;
     apply.textContent=recycling?`整理选中 · 含回收 ${recycling} 项`:"一键整理选中";
   }
   function categoryButtons(batch){
@@ -76,10 +82,10 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
       `data-path="${esc(path)}" data-batch="${esc(batch.id)}" title="${esc(path)}"`)).join("");
   }
   function records(){
-    return `<div class="full-pane"><section class="history-card"><h2>撤销记录</h2>${batches.map(b=>`<article class="hist-row"><div><b>${esc(b.title)}</b><div>${new Date(b.created*1000).toLocaleString()} · ${b.count} 项 · 已完成 ${b.done} · 已撤销 ${b.undone}</div>${b.issues.map(i=>`<small>${esc(i.path)} · ${esc(i.detail)}</small>`).join("<br>")}${categoryButtons(b)}</div>${btn("undo","整批撤销","btn-undo",`data-id="${b.id}" ${b.undoable?"":"disabled"}`)}</article>`).join("")||"<p>暂无整理记录</p>"}</section></div>`;
+    return `<div class="full-pane"><section class="history-card"><h2>撤销记录</h2>${batches.map(b=>`<article class="hist-row"><div><b>${esc(b.title)}</b><div>${new Date(b.created*1000).toLocaleString()} · ${b.count} 项 · 已完成 ${b.done} · 已撤销 ${b.undone}</div>${b.issues.map(i=>`<small>${esc(i.path)} · ${esc(i.detail)}</small>`).join("<br>")}${categoryButtons(b)}</div>${btn("undo","整批撤销","btn-undo",`data-id="${b.id}" ${undoBatch("undo",b.id)?"":"disabled"}`)}</article>`).join("")||"<p>暂无整理记录</p>"}</section></div>`;
   }
   function empty(){
-    const batch=pageBatch();
+    const batch=undoBatch("last");
     return `<div class="full-pane"><section class="zen-card"><div class="zen-badge">${snap.notices.length?"…":"✓"}</div><h2>${completed?"整理完成":snap.notices.length?"整理目录暂不可用":projectScope?"此目录没有该项目的待整理文件":sources[source]+"已清爽"}</h2>
       <p>${completed?"已处理 "+completed.done+" 个文件，事务已保存在本机。":batch?"上次整理已处理 "+batch.done+" 项，事务已保存在本机。":"当前范围没有待整理文件。"}</p><div class="zen-actions">
       ${btn("last","一键撤销刚才整理","btn-undo",batch?"":"disabled")}${btn("openRoot","打开归档文件夹","btn-undo")}${categoryButtons(completed||batch)}</div>
@@ -109,6 +115,22 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     },{root:host.querySelector(".right-body")});
     host.querySelectorAll("[data-thumb]").forEach(el=>observer.observe(el));
   }
+  async function updateTargets(){
+    targetsReady=false;
+    const selection={};
+    for(const group of snap.proposals){
+      if(!recycleGroups.has(group.id))selection[group.id]=chosen(group).map(f=>f.id);
+    }
+    const targets=await api().organizer_targets(selection);
+    for(const group of snap.proposals){
+      for(const file of group.items)file.target=targets[file.id]||"";
+    }
+    targetsReady=true;
+  }
+  async function selectionChanged(){
+    await updateTargets();
+    paint();
+  }
   async function scan(){
     recycleGroups.clear();
     snap=null;
@@ -120,6 +142,8 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
       snap.proposals=snap.proposals.filter(g=>g.category==="项目" && (g.items.some(f=>f.project_id===projectScope.id)));
       snap.proposedFiles=snap.proposals.reduce((n,g)=>n+g.count,0);
     }
+    targetsReady=true;
+    if((projectScope || excluded.size) && snap.proposals.length)await updateTargets();
     batches=snap.history;
     paint();
   }
@@ -172,13 +196,14 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     if(action==="layout"){await save({layout:el.value});return;}
     if(action==="recycle"){
       if(recycleGroups.has(g.id))recycleGroups.delete(g.id);else recycleGroups.add(g.id);
-      paint();return;
+      await selectionChanged();return;
     }
     if(action==="all"||action==="invert"){
       for(const f of g.items.filter(f=>eligible(g,f))){if(action==="all"||excluded.has(f.path))excluded.delete(f.path);else excluded.add(f.path);}
-      paint();return;
+      await selectionChanged();return;
     }
     if(action==="apply"||action==="confirmRecycle"){
+      if(!targetsReady)return;
       const selection={}, recycling=[];
       for(const group of snap.proposals){
         const ids=chosen(group).map(f=>f.id);
@@ -201,7 +226,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
       else completed=result;
     }
     if(action==="last"||action==="undo"){
-      const batch=action==="last"?pageBatch():history && batches.find(b=>b.undoable && b.id===el.dataset.id);
+      const batch=undoBatch(action,el?.dataset.id);
       if(!batch)return;
       const result=await api().organizer_undo(batch.id);
       completed=null;
@@ -221,21 +246,34 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     if(el)run(()=>act(el.dataset.do,el));
   }
   nav.onclick=host.onclick=clicks;
+  // The settings page is slotted into Bento. Other dialogs and menus can live
+  // in either DOM, and opening or closing them need not repaint the desk.
+  function syncUndoButtons(){
+    for(const button of host.querySelectorAll('[data-do="last"],[data-do="undo"]')){
+      button.disabled=!undoBatch(button.dataset.do,button.dataset.id);
+    }
+  }
+  const surfaces=new MutationObserver(syncUndoButtons);
+  for(const scope of [document.body, root]){
+    surfaces.observe(scope,{subtree:true,childList:true,attributes:true,
+      attributeFilter:["open","hidden","data-settings-page"]});
+    scope.addEventListener("toggle",syncUndoButtons,{capture:true,signal:life.signal});
+  }
   nav.onchange=e=>run(()=>act(e.target.dataset.option,e.target));
   host.onchange=e=>{
     const box=e.target;
     if(box.dataset.group){
       const g=snap.proposals.find(v=>v.id===box.dataset.group);
       for(const f of g.items.filter(f=>eligible(g,f))){if(box.checked)excluded.delete(f.path);else excluded.add(f.path);}
-      paint();
+      run(selectionChanged);
     }else if(box.dataset.file){
       const f=current().items.find(v=>v.id===box.dataset.file);
       if(box.checked)excluded.delete(f.path);else excluded.add(f.path);
-      sync();
+      run(selectionChanged);
     }
   };
   document.addEventListener("keydown",e=>{
-    if(visible&&e.ctrlKey&&e.key.toLowerCase()==="z"&&!host.querySelector("dialog[open]")&&pageBatch()){
+    if(!busy && !e.defaultPrevented && e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase()==="z" && undoBatch("last")){
       e.preventDefault();run(()=>act("last"));
     }
   },{signal:life.signal});
@@ -246,5 +284,5 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     if(!on){projectScope=null;completed=null;}
     visible=on;host.hidden=!on;
     if(on){paint();run(scan,false);}
-  },dispose(){life.abort();observer?.disconnect();nav.remove();}};
+  },dispose(){life.abort();surfaces.disconnect();observer?.disconnect();nav.remove();}};
 };

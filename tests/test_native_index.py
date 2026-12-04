@@ -107,6 +107,19 @@ class NativeIndexTests(unittest.TestCase):
         finally:
             junction.rmdir()
 
+    def test_pre_provenance_root_stays_removable_after_discovery(self):
+        from native_index import save_roots
+        folder = self.base / "Atlas"
+        folder.mkdir()
+        legacy = {"path": str(folder), "enabled": False}
+        save_roots(self.api._catalog.data, [legacy])
+        (folder / ".git").mkdir()
+        self.assertIn(str(folder), self.api.index_settings()["defaultRoots"])
+        self.assertEqual(self.api.index_settings()["roots"], [{**legacy, "manual": True}])
+        discovered = next(r for r in default_roots(self.api._catalog.data) if r["path"] == str(folder))
+        save_roots(self.api._catalog.data, [discovered])
+        self.assertIs(self.api.index_settings()["roots"][0]["manual"], False)
+
     def test_move_across_scope_updates_library_and_catalog(self):
         original = self.docs / "module.py"
         original.touch()
@@ -263,7 +276,11 @@ class NativeIndexTests(unittest.TestCase):
         root = self.docs / "Atlas"
         nested = root / "client"
         nested.mkdir(parents=True)
-        (nested / "pyproject.toml").write_text('[project]\\nname="client"')
+        import tomllib
+        from contextlib import closing
+        manifest = nested / "pyproject.toml"
+        manifest.write_text('[project]\nname="client"')
+        self.assertEqual(tomllib.loads(manifest.read_text()), {"project": {"name": "client"}})
         (nested / "main.py").touch()
         for folder in [root, self.docs / "fixtures" / "demo"]:
             git = folder / ".git"
@@ -271,6 +288,53 @@ class NativeIndexTests(unittest.TestCase):
             (git / "HEAD").write_text("ref: refs/heads/main")
         self.select((self.docs, True))
         self.assertEqual([p["title"] for p in self.api.list_projects()], ["Atlas"])
+
+        projects = self.api._projects
+        stamp = self.api._catalog.metadata()["time"]
+        with closing(projects.connect()) as db, db:
+            db.execute("UPDATE project_meta SET value=? WHERE key='snapshot'", ("18:" + stamp,))
+            for folder in (nested, self.docs / "fixtures" / "demo"):
+                pid = "源码|" + str(folder).lower()
+                db.execute("INSERT INTO project VALUES (?,?,?,?,?)",
+                           (pid, folder.name, "代码项目", str(folder), stamp))
+                db.execute("INSERT INTO member VALUES (?,?,?,'root',?,?,1)",
+                           (pid,str(folder).lower(),str(folder),"旧快照",str(folder)))
+        self.assertEqual(projects.count(), 3)
+        self.api.scan_projects()
+        self.finished()
+        self.assertEqual([p["title"] for p in self.api.list_projects()], ["Atlas"])
+        self.assertEqual(self.api._catalog.metadata()["time"], stamp)
+        (root / ".git" / "HEAD").unlink()
+        (root / ".git").rmdir()
+        self.select((self.docs, True))
+        self.assertEqual([p["title"] for p in self.api.list_projects()], ["client"])
+
+    def test_verified_es_survives_native_refresh_refilter_and_restart(self):
+        from catalog import Everything
+        from desktop import Desktop
+        from overview_fixture import make_es
+        exe = make_es(self.base)
+        self.api._picked_index_tool = str(exe)
+        self.api.configure_index_source(None, str(exe), verify=True)
+        self.select((self.docs, True))
+        source = self.api._source
+        def check(api, online, cold=False):
+            summary = api.summary(check_connection=cold)
+            self.assertEqual((summary["indexMode"], summary["everythingConnected"]), ("native", online))
+            self.assertEqual(len(api.disk_search("absent-in-library")["items"]), int(online))
+        check(self.api, True)
+        self.api.refresh("", True)
+        self.finished()
+        check(self.api, True)
+        restart = Desktop(self.api._catalog, self.api._library, Everything(source.data, source.instance, exe))
+        self.addCleanup(restart._previews.shutdown)
+        check(restart, True, cold=True)
+        exe.with_name("offline").touch()
+        check(restart, False, cold=True)
+        self.api.refresh("", True)
+        self.finished()
+        check(self.api, False)
+        self.assertFalse(exe.with_name("exports.txt").exists())
 
     def test_simultaneous_new_profile_initialization(self):
         profile = self.base / "new-profile"

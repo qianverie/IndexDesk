@@ -667,7 +667,7 @@
   window.addEventListener("resize",() => hostApi.checkStreamSoon());
   id("theme-button").addEventListener("click",openPicker);
   document.addEventListener("keydown", event => {
-    if (event.isComposing || event.keyCode === 229 || document.querySelector("dialog[open]")) return;
+    if (event.isComposing || event.keyCode === 229 || document.querySelector("dialog[open]") || event.composedPath().some(el=>el.matches?.("dialog[open]"))) return;
     if (event.ctrlKey && ((event.shiftKey && event.code === "KeyT") || /^[1-5]$/.test(event.key))) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -687,7 +687,7 @@
       input?.select();
     } else if (event.altKey && event.code === "KeyR") {
       event.preventDefault();
-      startRefresh();
+      if(!instance.refreshWorkspace?.())startRefresh();
     } else if (event.ctrlKey && event.key === "Enter") {
       event.preventDefault();
       if(!instance.resultShortcut?.("locate",event))act("locate");

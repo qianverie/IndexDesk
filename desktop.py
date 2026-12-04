@@ -1586,7 +1586,7 @@ class Desktop(VirtualAPI):
         script += "\n" + (SCREEN / "project-player.js").read_text(encoding="utf-8")
         script += "\n" + (SCREEN / "projects.js").read_text(encoding="utf-8")
         script += "\n" + (SCREEN / "cleanup.js").read_text(encoding="utf-8")
-        script += "\n" + (SCREEN / "organizer.js").read_text(encoding="utf-8")
+        script += "\n" + (SCREEN / "virtual-tree.js").read_text(encoding="utf-8")
         for theme in THEMES:
             module = modules / f"{theme}.js"
             if module.is_file():
@@ -1605,6 +1605,7 @@ class Desktop(VirtualAPI):
                                              background_color=THEMES[self._appearance][1], text_select=True,
                                              frameless=True, easy_drag=False,
                                              hidden=background, focus=not background)
+        self._window.expose(*self._virtual_methods())
         self._window.expose(self.organizer_workspace,self.organizer_targets,self.organizer_execute,self.organizer_open_destination,self.organizer_history)
         self._window.expose(self.organizer_scan,self.organizer_detail,self.organizer_apply,self.organizer_undo,
                             self.organizer_dismiss,self.organizer_config,self.organizer_choose_folder,self.organizer_thumbnail)

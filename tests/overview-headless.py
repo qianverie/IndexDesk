@@ -126,13 +126,13 @@ def audit_local_settings(browser, base, output):
         api._window = Mock(native=None)
         api._window.create_file_dialog.return_value = [str(custom)]
         page, errors = overview_page(browser, base, api, lambda name, args: getattr(api, name)(*args))
-        page.evaluate("holdNext.add('organizer_workspace'); window.dispatchEvent(new Event('pywebviewready'))")
+        page.evaluate("holdNext.add('virtual_summary'); window.dispatchEvent(new Event('pywebviewready'))")
         page.wait_for_function("()=>state.data?.indexMode==='native' && !state.activeJob")
         assert api.page({"kind":"文件","text":"整理样本"}, 0)["count"] == 1
-        page.wait_for_function("()=>!!releaseReply.organizer_workspace")
+        page.wait_for_function("()=>!!releaseReply.virtual_summary")
         page.locator('.tabs [data-tab="首页"]').click()
         page.locator('[data-home-count="files"]').wait_for()
-        page.evaluate("()=>releaseReply.organizer_workspace()")
+        page.evaluate("()=>releaseReply.virtual_summary()")
         settings = page.locator('.top [data-action="settings"]')
         settings.click()
         roots = page.locator("#native-roots input")
@@ -240,7 +240,7 @@ def audit_startup_save(browser, base, output):
         }""")
         page.wait_for_function("()=>!!releaseReply.summary")
         assert summaries == [([True], "", 1, True)] and page.evaluate("state.data === null")
-        page.locator('[data-do="overview"]').click()
+        page.locator('.tabs [data-tab="首页"]').click()
         settings = page.locator('.top [data-action="settings"]')
         connection_settings(page)
         page.locator("#source").select_option(PORTABLE_INSTANCE)
@@ -320,7 +320,7 @@ def audit_partial_save(browser, base, output, field):
         page.evaluate("""()=>{holdNext.add('summary'); window.dispatchEvent(new Event('pywebviewready'));}""")
         page.wait_for_function("()=>!!releaseReply.summary")
         assert calls["summary"] == [[True]] and page.evaluate("state.data === null")
-        page.locator('[data-do="overview"]').click()
+        page.locator('.tabs [data-tab="首页"]').click()
         settings = page.locator('.top [data-action="settings"]')
         connection_settings(page)
         source = page.locator("#source")
@@ -427,7 +427,7 @@ def audit_cli_connection(browser, base, output, instance):
         page.wait_for_function("()=>state.data?.appsReady && !state.activeJob && !requestingRefresh")
         calls.clear()
         exe.with_name("offline").unlink()
-        page.locator('[data-do="overview"]').click()
+        page.locator('.tabs [data-tab="首页"]').click()
         connection_settings(page)
         assert page.locator("#source").input_value() == instance
         assert page.locator("#index-tool").inner_text() == str(exe)
@@ -451,7 +451,7 @@ def audit_cli_connection(browser, base, output, instance):
 
 def audit(base, output):
     allowed = {"preferences","system_pages","set_chrome","summary","refresh","job","page","dashboard",
-               "organizer_workspace","organizer_thumbnail","organizer_history","browse_locations","storage_volumes",
+               "virtual_summary","virtual_status","virtual_projects","virtual_items","virtual_project","virtual_rules","browse_locations","storage_volumes",
                "storage_groups","project_status","list_projects","sync_shortcuts","previews","related",
                "pick_index_tool","configure_index_source","launcher_items","asset_status","scan_projects",
                "recent_project_visits","search_projects","asset_search","disk_search","chronology","daily_entries",
@@ -488,10 +488,10 @@ def audit(base, output):
             assert start["status"]=="running" and start["id"]==end["id"]==n
             assert end["status"] == "done" and start["message"] and end["message"] and end["appsReady"]
 
-        page.locator(".org-main .stage").wait_for()
+        page.locator(".virtual-workspace [data-v-range]").filter(has_text="共 0 项").wait_for()
         done(1)
         assert receipts[0]["automatic"]
-        overview = page.locator('[data-do="overview"]')
+        overview = page.locator('.tabs [data-tab="首页"]')
         overview.click()
         grid = page.locator(".bento-overview")
         grid.locator('[data-home-count="apps"]').filter(has_text="134").wait_for()
@@ -501,7 +501,7 @@ def audit(base, output):
             refresh.click()
             done(n)
         page.locator("[data-organizer-entry]").click()
-        page.locator(".org-main .stage").wait_for()
+        page.locator(".virtual-workspace [data-v-range]").filter(has_text="共 0 项").wait_for()
         overview.click()
         connection_settings(page)
         picker = page.locator("#pick-index-tool")

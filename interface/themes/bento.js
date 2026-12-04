@@ -32,12 +32,12 @@ window.themeHost.register("bento",(root,c)=>{
         <button type="button" data-scope="content" aria-pressed="false">画面文字</button>
       </div>
     </div>
-    <main class="org-main" data-organizer hidden></main>
+    <main class="virtual-workspace" data-organizer hidden></main>
     <main class="grid bento-overview" data-home>
       <section class="first-library" data-first-library hidden aria-labelledby="first-library-title">
         <div class="library-connection"><h2 id="first-library-title"><span class="scope-emblem" aria-hidden="true">${c.icon("folder")}</span>本机文件整理</h2>
         <p data-index-availability></p>
-        <div><button class="btn y" data-open-organizer>打开文件整理台</button><button class="btn" data-action="connect-index">设置索引范围</button></div></div>
+        <div><button class="btn y" data-open-organizer>浏览全盘虚拟分类</button><button class="btn" data-action="connect-index">设置索引范围</button></div></div>
       </section>
       <section class="t search"><div class="hero-top"><div><h2 data-salute></h2><small data-greeting></small><div class="home-counts">
         <button data-view="文件">文件 <b data-home-count="files">—</b></button>
@@ -55,7 +55,7 @@ window.themeHost.register("bento",(root,c)=>{
         <div class="storage-breakdown"><small data-indexed-size></small><div class="bar" data-storage-types aria-hidden="true"></div>
         <div class="lg" data-legend></div></div><button class="btn disk-clean" data-show-insights>空间清理</button></section>
       <section class="home-files" aria-labelledby="bento-file-types">
-        <header><h3 id="bento-file-types">${c.icon("files")}分类浏览</h3><button class="home-file-recent" data-recent>最近修改 ${c.icon("right")}</button></header>
+        <header><h3 id="bento-file-types">${c.icon("files")}分类浏览</h3><select class="vt-jump" data-virtual-jump aria-label="跳转到全盘大类"></select><button class="home-file-recent" data-recent>最近修改 ${c.icon("right")}</button></header>
         <div class="types" data-tiles></div>
       </section>
       <section class="t apps">${title("apps","启动台",'<span class="launcher-tools">'+more("管理固定项","data-manage-pins")+more("所有应用 ›","data-launch-all")+'</span>')}<div class="ag" data-apps id="bento-app-grid"></div>
@@ -84,7 +84,7 @@ window.themeHost.register("bento",(root,c)=>{
       </div><div class="bento-foot"><span class="theme-status" data-progress></span><span data-disk-status role="status" hidden></span><span data-asset-status hidden></span>
 </div></main>
     <main class="bento-projects" data-projects aria-label="项目" hidden>
-      <header class="bento-project-heading"><button type="button" class="btn" data-history-back>返回</button><h2>${c.icon("folder")}项目</h2><button type="button" class="btn" data-archived>已归档</button></header>
+      <header class="bento-project-heading"><button type="button" class="btn" data-history-back>返回</button><h2>${c.icon("folder")}项目</h2><select class="vt-jump" data-virtual-jump aria-label="跳转到全盘项目或大类"></select><button type="button" class="btn" data-archived>已归档</button></header>
     </main>
     <main class="bento-clean-page" data-clean-page aria-label="空间清理" hidden>
       <header class="bento-project-heading"><button type="button" class="btn" data-history-back>返回</button><h2>空间清理</h2></header>
@@ -231,6 +231,7 @@ window.themeHost.register("bento",(root,c)=>{
     const wasEditing=root.getRootNode().activeElement===searchField;
     const showOrganizer=home&&!projectsOpen&&organizerHome;
     organizer.show(showOrganizer);
+    updateJumps(projectsOpen?"项目":home&&!showOrganizer?"首页":"");
     $("[data-home]").hidden=projectsOpen||!home||showOrganizer;
     root.getRootNode().host.toggleAttribute("data-overview", !$("[data-home]").hidden);
     const native=s.data?.indexMode==="native";
@@ -246,7 +247,7 @@ window.themeHost.register("bento",(root,c)=>{
       ?"正在准备本地文件索引。可在设置中选择目录和磁盘。"
       :"Everything 暂未连接。文件搜索使用历史快照，本机目录仍可整理。";
     const inHero=home&&!projectsOpen&&!showOrganizer;
-    globalSearch.hidden=inHero;
+    globalSearch.hidden=inHero || showOrganizer;
     const inputHost=inHero?$("[data-hero-input]"):globalSearch;
     if(searchLabel.parentElement!==inputHost){
       inputHost.prepend(searchLabel);
@@ -1384,7 +1385,7 @@ window.themeHost.register("bento",(root,c)=>{
     view("全盘",null,true,{...folder,trail:"项目 › "+title},memberKey);
   });
   function view(name,project,record=true,location=null,memberKey){
-    if(organizer.busy()){c.notify("正在处理整理批次，请等本批完成。");return;}
+    if(organizer.busy()){c.notify("正在保存虚拟分组，请稍候。");return;}
     if(cleanupController?.busy()){c.notify("正在处理所选文件，完成后可离开清理页。");return;}
     const nativeDisk=name==="全盘" && !location?.member && s.data?.indexMode==="native" && !s.data.everythingConnected;
     if(name==="整理" || name==="首页"){
@@ -1905,9 +1906,30 @@ window.themeHost.register("bento",(root,c)=>{
     run:runResult,view,pin,hasLink,toggleLink,refresh:()=>{homeLayout=null;fetchData();updateProjectCount();if(!home&&!scoped()&&!projectsOpen)c.request();else if(scoped()&&diskQuery)resetDisk(searchField.value,0);window.projectView.refresh();},
     openProject:project=>view("项目",project)});
   const storage=mountBentoStorage(root,c);
-  const organizer=window.mountInboxOrganizer(root,c,project=>view("项目",project),()=>{
-    window.themeHost.bentoHomeMode="overview";organizerHome=false;top();
-  });
+  const organizer=window.mountVirtualTree(root,c);
+  const jumpMenus=[...root.querySelectorAll("[data-virtual-jump]")];
+  let jumpVersion=0, jumpSection="";
+  function updateJumps(section){
+    if(jumpSection===section)return;
+    jumpSection=section;const ticket=++jumpVersion;
+    if(!section)return;
+    const menu=jumpMenus[section==="项目"?1:0];
+    let list=[];
+    async function loadProjects(append){
+      const result=await virtualCall("projects",null,append?list.length:0,30);
+      if(ticket!==jumpVersion)return;
+      list=append?list.concat(result.items):result.items;
+      menu.innerHTML='<option value="">全盘分类…</option><optgroup label="大类">'+virtualCategories.map(v=>`<option>${v}</option>`).join("")+
+        '</optgroup><optgroup label="虚拟项目">'+list.map(p=>`<option value="${c.safe(p.id)}">${c.safe(p.title)}</option>`).join("")+
+        '</optgroup>'+(list.length<result.total?'<option value="more">加载更多项目…</option>':'');
+    }
+    menu.onchange=()=>{
+      const value=menu.value;menu.selectedIndex=0;
+      if(value==="more"){loadProjects(true).catch(c.report);return;}
+      if(value){organizer.target(list.find(p=>p.id===value)||{category:value});openOrganizer();}
+    };
+    loadProjects(false).catch(e=>{if(ticket===jumpVersion)c.report(e);});
+  }
   function openOrganizer(){view("整理");}
   $("[data-open-organizer]").onclick=openOrganizer;
   $("[data-projects]").addEventListener("organize-project",event=>{
@@ -1915,7 +1937,14 @@ window.themeHost.register("bento",(root,c)=>{
     openOrganizer();
   });
   top();if(home)draw();else gallery();fetchData();updateProjectCount();
-  return {event,openOrganizer,resultShortcut(action,event){
+  return {event,openOrganizer,refreshWorkspace(){
+    if($("[data-organizer]").hidden)return false;
+    $("[data-v=refresh]")?.click();return true;
+  },resultShortcut(action,event){
+    if(!$("[data-organizer]").hidden){
+      const row=event.composedPath().find(el=>el.hasAttribute?.("data-row"));
+      row?.querySelector(action==="locate"?"[data-v=locate]":"[data-v=copy_path]")?.click();return true;
+    }
     if(action==="locate" && event.ctrlKey && enhance.elevate(event))return true;
     if(!scoped() && !event.composedPath().some(el=>el?.dataset?.item || el?.hasAttribute?.("data-selection")))return false;
     const selected=activeResult();
@@ -1933,11 +1962,11 @@ window.themeHost.register("bento",(root,c)=>{
     searchField.focus();
   },streamBox:()=>!scoped() && !projectsOpen && !home && $("[data-items]"),extend:gallery,
     focusSearch(){
-      const input=searchField;
+      const input=organizerHome && home && !projectsOpen?$("[data-filter=keyword]"):searchField;
       input.focus();input.select();
     },
     unmount(){
-      root.getRootNode().host.removeAttribute("data-overview");
+      ++jumpVersion;root.getRootNode().host.removeAttribute("data-overview");
       stopAudio();enhance.dispose();launcherEvents.abort();organizer.dispose();
       if(settingsDialog.open && settingsDialog.slot)closeSettings("cancel",false);
       cleanupController?.release();cleanupPanel?.remove();

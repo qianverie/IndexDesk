@@ -53,6 +53,7 @@ CREATE TEMP VIEW projects AS
  AND NOT EXISTS(SELECT 1 FROM project p WHERE p.id=c.id);
 CREATE TEMP VIEW entries AS
  SELECT i.rowid AS item_id,i.*,coalesce(o.assigned,i.project_id) AS membership,
+        (o.assigned IS NOT NULL AND o.assigned<>'') AS manualAssignment,
         coalesce(o.hidden,0) AS hidden,coalesce(o.pinned,0) AS pinned
  FROM item i LEFT JOIN prefs.overrides o ON i.path=o.path;
 """

@@ -44,7 +44,7 @@ CONTROLS = {
     "apps": ["[data-items] [data-item] .caption", "[data-browser] [data-progress]"],
     "projects": [".project-card",".project-name",".project-meta",".project-path","[data-open-project-root]",
                  "[data-organize-project]", "#projects-status"],
-    "organizer": [".cat-row-name", "[data-source-path]", "[data-target-path]", ".right-title", "[data-do=apply]"],
+    "organizer": [".vt-node", "[data-original]", "[data-title]", ".vt-stats span", ".vt-filters select"],
     "overview": ["[data-home-count]",".apps h3",".app-tile strong",".home-files h3",".home-shortcuts h3",
                  "[data-bsearch]","[data-storage-free]","[data-indexed-size]","[data-audio-state]"],
 }
@@ -54,6 +54,7 @@ READ = set("""
     browse_locations storage_volumes storage_groups activity chronology daily_entries breakdown
     search_projects list_projects project_status project_review_queue project_details last_project_visit
     project_file_location recent_project_visits pending_project_review remember_project project_cover project_image previews
+    virtual_status virtual_summary virtual_projects virtual_project virtual_items virtual_rules virtual_locations virtual_types
     related subgroups disk_search asset_search asset_status organizer_workspace organizer_thumbnail
     organizer_config organizer_history index_settings save_preferences
 """.split())
@@ -190,7 +191,7 @@ def write_report(output, report, fixture=False):
     lines.extend(["## 交互与截图","",
         "在 Edge 中切换文件、项目、整理、首页及应用浏览，打开与取消设置，检查扫描范围复选框；"
         "按名称搜索、切换文件类型、近 30 天与目录，核对实际分页请求及返回总数。"
-        "项目目录与文件打开、定位、复制仅记录 RPC。整理读取四个来源并切换分组，未执行移动。","",
+        "项目目录与文件打开、定位及复制均经过后端，并拦截系统调用。整理读取虚拟位置及项目并切换视角。","",
         "| 文件 | 像素 | SHA-256 |","| --- | --- | --- |"])
     for name in FILES.values():
         path=output/name
@@ -265,6 +266,9 @@ def run_ui(api, work, output, report, fixture=False):
             handoffs.append([name,args])
             return None
         if name in SHELL:
+            with patch("os.startfile") as launch, patch("subprocess.Popen") as explorer, patch.object(api,"_clipboard") as copy:
+                getattr(api,name)(*args)
+                assert launch.called or explorer.called or copy.called, name
             handoffs.append([name,args])
             return None
         if name == "set_chrome":  # No WinForms window in a browser-only run.
@@ -281,6 +285,12 @@ def run_ui(api, work, output, report, fixture=False):
             queries.append((args[0],value["count"]))
         return value
 
+    roots=api.summary()["nativeStats"]["roots"]
+    assert roots and api.virtual_save_rules(roots,[])["ok"]
+    assert api.virtual_refresh()["ok"]
+    while api.virtual_status()["data"]["state"] in ("scanning","grouping"):
+        time.sleep(.05)
+    assert api.virtual_status()["data"]["state"]=="done"
     with sync_playwright() as pw:
         context=open_browser(pw,work)
         try:
@@ -460,28 +470,21 @@ def run_ui(api, work, output, report, fixture=False):
             assert handoffs[-1][0]=="open_project_root"
             measure(page,"projects",output,report)
             controls("[data-organize-project]").first.click()
-            controls("[data-do=clearProject]").wait_for()
-            controls("[data-do=clearProject]").click()
-            sources={}
-            for source in ("desktop","downloads","documents","pictures"):
-                controls(f'[data-do="{source}"]').click()
-                snapshot=api.organizer_workspace(source)
-                sources[source]=snapshot["proposedFiles"]
-            source=next(k for k,v in sources.items() if v)
-            controls(f'[data-do="{source}"]').click()
-            path=controls("[data-source-path]:visible").first
-            target=controls("[data-target-path]:visible").first
-            path.wait_for()
-            target.wait_for()
-            sections["organizer"]={"counts":sources,"selected":source,
-                                    "from":path.get_attribute("title"),"to":target.get_attribute("title")}
-            assert Path(path.get_attribute("title")).is_file() and Path(target.get_attribute("title")).is_absolute()
+            expect(controls("[data-mode-key=projects]")).to_have_attribute("aria-pressed","true")
+            controls("[data-mode-key=locations]").click()
+            facets = api.virtual_locations()["data"]
+            for drive in facets:
+                controls('.vt-branch [data-v=facet]').filter(has_text=drive["drive"]).click()
+                for loc in drive["locations"]:
+                    controls('[data-child="'+loc["location"]+'"]').click()
+                    expect(controls("[data-total]")).to_have_text(f'{loc["total"]:,} 项')
+            path=controls("[data-original]").first
+            assert Path(path.get_attribute("title")).exists()
+            sections["organizer"]={"locations":facets,"path":path.get_attribute("title")}
             measure(page,"organizer",output,report)
-            grouping=controls("[data-option=grouping]")
-            grouping.select_option("type")
-            expect(controls("[data-option=grouping]")).to_have_value("type")
-            grouping.select_option("project")
-            expect(controls("[data-option=grouping]")).to_have_value("project")
+            for mode in ("types","projects"):
+                controls(f'[data-mode-key="{mode}"]').click()
+                expect(controls(f'[data-mode-key="{mode}"]')).to_have_attribute("aria-pressed","true")
             if fixture:
                 tab("文件")
                 missing = "absent-in-library"

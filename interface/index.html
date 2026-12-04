@@ -266,6 +266,10 @@
     <form method="dialog">
       <div class="dialog-head"><h2 id="settings-title">设置</h2><button class="button quiet" type="button" value="cancel">返回</button></div>
       <div class="settings-groups">
+      <fieldset id="virtual-rules"><legend>全盘虚拟索引规则</legend><div class="vr-columns">
+        <section><h3>仅包含路径（留空则扫描全部本地固定盘）</h3><div data-rule-list="include"></div><button type="button" class="button quiet" data-add-rule="include">添加包含路径</button></section>
+        <section><h3>排除路径</h3><div data-rule-list="exclude"></div><button type="button" class="button quiet" data-add-rule="exclude">添加排除路径</button></section>
+      </div><output id="virtual-rule-message" aria-live="polite"></output></fieldset>
       <fieldset><legend>本地索引范围</legend>
       <output id="native-mode" aria-live="polite"></output>
       <div id="native-roots"></div><button type="button" class="button quiet" id="add-native-root">添加目录</button>
@@ -289,7 +293,7 @@
       <fieldset><legend>自动更新</legend>
       <label class="launcher-key-setting"><input id="auto-refresh" type="checkbox"> 运行期间每日更新文件库和项目</label>
       </fieldset>
-      <fieldset><legend>文件整理</legend><button type="button" id="open-organizer" class="button quiet">打开文件整理台</button></fieldset>
+      <fieldset><legend>文件整理</legend><button type="button" id="open-organizer" class="button quiet">浏览全盘虚拟分类</button></fieldset>
       <fieldset><legend>外观</legend><label class="dialog-label" for="settings-theme">界面视图</label>
       <select id="settings-theme"></select><label id="bento-motion-setting">便当盒动效<select id="bento-motion"><option value="system">跟随系统</option><option value="full">完整动效</option><option value="reduced">减少动效</option></select></label></fieldset>
       </div>

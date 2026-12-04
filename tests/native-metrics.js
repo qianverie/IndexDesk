@@ -69,7 +69,7 @@
   if(doc.scrollWidth>innerWidth+1 || doc.scrollHeight>innerHeight+1)issues.push("document overflow");
   const regions = {
     overview:"[data-home] > section", files:".bento-controls select", apps:".bento-controls select",
-    projects:"#projects-grid > article", organizer:".left-col,.right-panel", settings:"#settings fieldset"
+    projects:"#projects-grid > article", organizer:".vt-nav,.vt-detail", settings:"#settings fieldset"
   };
   const panelElements=all(regions[page]).filter(visible).slice(0,24);
   const panels=panelElements.map(el=>({

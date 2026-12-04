@@ -586,3 +586,5 @@ body[data-theme="timeline"] { --scroll-thumb: #827c70; }
   body[data-theme=bento] dialog.dialog:not([open]):not([slot]){opacity:0;transform:translateY(5px)}
   @starting-style{body[data-theme=bento] dialog.dialog[open]:not([slot]){opacity:0;transform:translateY(5px)}}
 }
+
+#virtual-rules{grid-column:1/-1}.vr-columns{display:grid;grid-template-columns:1fr 1fr;gap:14px}.vr-columns h3{font-size:13px;margin:0 0 7px}.vr-columns section{min-width:0}.vr-columns [data-rule-list]>div{display:flex;gap:6px;margin-bottom:6px}.vr-columns input{min-width:0;flex:1;color:#302b20;background:#fffdf7;border:1px solid #857c68;border-radius:6px;padding:5px}.vr-columns .button{min-height:28px;padding:4px 8px}#virtual-rule-message{color:#635136;font-size:12px}

@@ -635,6 +635,34 @@ id("add-native-root").onclick=async()=>{
     if(path && settingsDialog.open && session===settingsSession){addRootChoice(path,true,true);renderRootDraft();}
   }catch(error){if(settingsDialog.open && session===settingsSession)sourceError(error.message||String(error));}
 };
+let virtualRuleSnapshot=null;
+function ruleValues(){
+  return ["include","exclude"].map(key=>Array.from(id("virtual-rules").querySelectorAll(`[data-rule-list="${key}"] input`),
+    el=>el.value.trim()).filter(Boolean));
+}
+function addRule(key,path=""){
+  const row=document.createElement("div"),input=document.createElement("input"),remove=document.createElement("button");
+  input.type="text";input.value=path;input.placeholder="本地绝对路径";
+  const label=key==="include"?"包含路径":"排除路径";input.setAttribute("aria-label",label);
+  remove.type="button";remove.textContent="移除";remove.className="button quiet";remove.setAttribute("aria-label","移除"+label);
+  remove.onclick=()=>{row.remove();id("virtual-rules").querySelector(`[data-add-rule="${key}"]`).focus();};
+  row.append(input,remove);id("virtual-rules").querySelector(`[data-rule-list="${key}"]`).append(row);return input;
+}
+id("virtual-rules").addEventListener("input",()=>{id("virtual-rule-message").textContent="";});
+for(const button of id("virtual-rules").querySelectorAll("[data-add-rule]")){
+  button.onclick=()=>addRule(button.dataset.addRule).focus();
+}
+async function loadVirtualRules(session){
+  const box=id("virtual-rules"), output=id("virtual-rule-message");
+  virtualRuleSnapshot=null;box.disabled=true;output.textContent="正在读取规则…";
+  box.querySelectorAll("[data-rule-list]").forEach(el=>el.replaceChildren());
+  try{
+    const rules=await virtualCall("rules");
+    if(session!==settingsSession || !settingsDialog.open)return;
+    for(const key of ["include","exclude"])rules[key].forEach(path=>addRule(key,path));
+    virtualRuleSnapshot=JSON.stringify(ruleValues());box.disabled=false;output.textContent="";
+  }catch(e){if(session===settingsSession)output.textContent=e.message;}
+}
 function settingsValues(){
   return {source:id("source").value,tool:draftIndexTool,auto_refresh:id("auto-refresh").checked,
           win_key_launcher:id("win-key-launcher").checked,tray_reminders:id("tray-reminders").checked,
@@ -732,7 +760,7 @@ function showSettings(opener) {
   settingsDialog.returnValue="cancel";
   settingsOpener=opener || id("settings-button");
   initialSettings=settingsValues();
-  settingsDialog.preserveOnSummon=()=>savingSettings || JSON.stringify(rootDraft)!==rootsSnapshot || editedInstance || editedTool ||
+  settingsDialog.preserveOnSummon=()=>savingSettings || (virtualRuleSnapshot!==null && JSON.stringify(ruleValues())!==virtualRuleSnapshot) || JSON.stringify(rootDraft)!==rootsSnapshot || editedInstance || editedTool ||
     JSON.stringify(settingsValues())!==JSON.stringify(initialSettings);
   if(host.active==="bento"){
     const pageHost=id("alternate-theme");
@@ -745,6 +773,7 @@ function showSettings(opener) {
   }else settingsDialog.showModal();
   settingsDialog.querySelector(".settings-groups").scrollTop=0;
   loadRootDraft(settingsSession);
+  loadVirtualRules(settingsSession);
 }
 
 let requestingRefresh=false, pendingSourceRefresh=null;
@@ -869,6 +898,14 @@ id("settings").querySelector("form").addEventListener("submit", async event => {
   form.inert=true;settingsDialog.setAttribute("aria-busy","true");sourceError();
   let refreshConnection = null;
   try{
+    const rules=ruleValues();
+    if(virtualRuleSnapshot!==null && JSON.stringify(rules)!==virtualRuleSnapshot){
+      try{await virtualCall("save_rules",...rules);}
+      catch(e){id("virtual-rule-message").textContent=e.message;return;}
+      virtualRuleSnapshot=JSON.stringify(rules);
+      window.dispatchEvent(new Event("virtual-rules-saved"));
+      notify("规则已保存，刷新全盘索引后生效");
+    }
     if(newSource || verify){
       const saved=await api().configure_index_source(instance,path,verify);
       refreshConnection = verify || !!saved.indexTool;

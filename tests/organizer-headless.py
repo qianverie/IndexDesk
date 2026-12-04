@@ -1,4 +1,4 @@
-"""Audit the shipped page and organizer RPCs with headless Microsoft Edge and an isolated profile."""
+"""Regression audit of the retired inbox component and organizer RPCs with headless Microsoft Edge and an isolated profile."""
 import argparse
 from datetime import datetime
 from contextlib import closing, ExitStack
@@ -49,8 +49,15 @@ def audit(base, output):
     desktop = Desktop(catalog,library,Everything(catalog.data,"",base/"missing-es.exe"))
     desktop.organizer_config({**desktop.organizer_config(),"archive":str(base/"归档")})
     page_html = base/"app.html"
-    page_html.write_text(desktop.page_html(organizer=True),encoding="utf8")
-    rpc_names = {"preferences","summary","page","dashboard","organizer_workspace","organizer_thumbnail",
+    # Retain the physical-inbox component's transaction and undo coverage in isolation.
+    # The shipped page has its own cold-start and read-only tests in virtual-headless.py.
+    legacy = (Path(__file__).resolve().parents[1]/"interface"/"organizer.js").read_text("utf8")
+    html = desktop.page_html(organizer=True).replace('<main class="virtual-workspace" data-organizer',
+                                                    '<main class="org-main" data-organizer')
+    html = html.replace("window.mountVirtualTree(root,c);",
+                        'window.mountInboxOrganizer(root,c,p=>view("项目",p),()=>{window.themeHost.bentoHomeMode="overview";organizerHome=false;top();});')
+    page_html.write_text(html.replace("</body>", "<script>"+legacy+"</script></body>"), encoding="utf8")
+    rpc_names = {"virtual_rules","virtual_projects","preferences","summary","page","dashboard","organizer_workspace","organizer_thumbnail",
                  "index_settings","organizer_targets","organizer_config","organizer_execute","organizer_undo","organizer_history","organizer_open_destination"}
     picked = []
     opened = []

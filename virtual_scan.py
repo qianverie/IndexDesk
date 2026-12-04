@@ -225,6 +225,8 @@ def scan_volume(db, drive, root, settings, private, report):
                     location = "用户目录"
                 elif name.casefold().startswith("onedrive") and place in ("磁盘其他位置", "用户目录"):
                     location = "云盘"
+                if location == "磁盘其他位置" and path in include:
+                    location = "自定义目录"
                 pending.append((path, engineering, anchor, known.get(path, location), stamp))
             else:
                 stats["files"] += 1

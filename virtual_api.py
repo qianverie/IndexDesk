@@ -16,7 +16,7 @@ from virtual_index import ASCII_LOWER, pair_token, slot, validate_id, validate_p
 from virtual_scan import FILETIME_EPOCH
 
 FIELDS = ("keyword", "drive", "location", "category", "subtype", "extension", "visibility")
-ENTRY_COLUMNS = "path,name,kind,category,subtype,extension,drive,location,size,stamp,membership,hidden,pinned"
+ENTRY_COLUMNS = "path,name,kind,category,subtype,extension,drive,location,size,stamp,membership,hidden,pinned,manualAssignment"
 DEFAULT_PAGE = 60
 
 
@@ -235,13 +235,18 @@ def item_page(db, f, offset, limit, *, project="", stale_days=None):
         pid = item.pop("membership")
         item.update(projectId=pid if pid and pid not in deleted else None,
                     modifiedMs=(item.pop("stamp")-FILETIME_EPOCH)//10000,
-                    hidden=bool(item["hidden"]), pinned=bool(item["pinned"]))
+                    manualAssignment=bool(item["manualAssignment"]), hidden=bool(item["hidden"]), pinned=bool(item["pinned"]))
         items.append(item)
     return {"items": items, "total": sum(x["total"] for x in grouped), "groups": grouped,
             "offset": offset, "limit": limit}
 
 
 class VirtualAPI:
+    def _virtual_methods(self):
+        return (self.virtual_refresh, self.virtual_status, self.virtual_summary, self.virtual_rules,
+                self.virtual_save_rules, self.virtual_projects, self.virtual_project, self.virtual_items,
+                self.virtual_types, self.virtual_locations, self.virtual_residue, self.virtual_edit, self.virtual_action)
+
     @rpc
     def virtual_refresh(self):
         return self._virtual.refresh()
@@ -380,7 +385,7 @@ class VirtualAPI:
                     if attrs & BAD_ATTR or bool(attrs & 0x10) != folder:
                         raise PermissionError()
                     if action == "locate":
-                        subprocess.Popen(["explorer.exe", "/select,", str(selected)])
+                        subprocess.Popen(["explorer.exe", "/select,", str(selected)], creationflags=subprocess.CREATE_NO_WINDOW)
                     elif action == "open_directory":
                         os.startfile(str(selected if folder else selected.parent))
                     elif folder or not openable_types({row["extension"]}):

@@ -45,7 +45,6 @@ def main():
                "TMP": str(root/"AppData/Local/Temp"), "PYTHONDONTWRITEBYTECODE": "1"}
         with (patch.dict(os.environ, env), patch.object(tempfile, "tempdir", env["TEMP"]),
               patch.object(subprocess.Popen, "__init__", hidden_child),
-              patch.dict(sys.modules, {"playwright.sync_api": None}),
               patch("library.shell_folder", side_effect=lambda key,fallback,public=False: Path(fallback)),
               patch("library.windows_apps", return_value={"links": [], "apps": []}),
               patch("windows_shell.readonly_menu", side_effect=AssertionError("menu during unit test")),

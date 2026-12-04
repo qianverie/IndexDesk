@@ -315,7 +315,7 @@
       const open=node("button","btn","打开目录");
       open.type="button";open.dataset.openProjectRoot=project.id;open.disabled=!project.anchor;
       open.onclick=()=>api().open_project_root(project.id).catch(report);
-      const organize=node("button","btn","整理关联文件");
+      const organize=node("button","btn","查看虚拟归属");
       organize.type="button";organize.dataset.organizeProject=project.id;
       organize.onclick=()=>inline.dispatchEvent(new CustomEvent("organize-project",{detail:project}));
       actions.append(open,organize);container.append(card,actions);

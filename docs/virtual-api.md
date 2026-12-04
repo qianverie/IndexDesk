@@ -1,6 +1,6 @@
-# 全盘虚拟项目树 · Phase 1 前端契约
+# 全盘虚拟项目树 · 前端契约
 
-在现有窗口调用 `window.pywebview.api` 的下列异步方法，按位置传参。现有概览、整理台与可选 Everything 接口继续使用原来的数据模型。首次进入新视图时可先读摘要，再启动刷新。空缓存也可以浏览、创建虚拟项目。
+在现有窗口调用 `window.pywebview.api` 的下列异步方法，按位置传参。「整理」工作区读取已发布的全盘快照，独立于文件库概览及可选的 Everything 来源。用户点击刷新后，界面轮询作业状态。空缓存也可以浏览、创建虚拟项目。
 
 ## 返回值
 
@@ -28,7 +28,7 @@ filters_value 为对象，键可取 keyword、drive、location、category、subt
 
 offset 为从零开始的条目偏移，范围 0–2147483647。limit 为 1–200。越界空页仍返回匹配总数。项目按置顶、标题、ID 排序。成员按置顶、大类、子类、名称和路径排序。同一次调用中统计和页面读取同一个快照。两次分页之间如有刷新完成或元数据变更，应重新从第一页读取。
 
-条目页形状为 `{items,total,offset,limit,groups}`。groups 与类型树同形，统计整个筛选结果。每个条目包含 `path,name,kind,category,subtype,extension,drive,location,size,modifiedMs,projectId,hidden,pinned`。kind 为 file 或 folder，size 为逻辑字节，文件夹为 0。modifiedMs 为 Unix 毫秒，projectId 可为 null，hidden 与 pinned 为布尔值。七个大类为文档表格、图片视觉、音视频、业务文件夹、代码脚本、压缩与安装包、其他。细分例如表格、图片、视频、音频、文件夹，扩展名另列。来源保留原路径与盘符，并标注文档、下载、用户目录、云盘等位置。
+条目页形状为 `{items,total,offset,limit,groups}`。groups 与类型树同形，统计整个筛选结果。每个条目包含 `path,name,kind,category,subtype,extension,drive,location,size,modifiedMs,projectId,hidden,pinned`。kind 为 file 或 folder，size 为逻辑字节，文件夹为 0。modifiedMs 为 Unix 毫秒，projectId 可为 null，manualAssignment 表示显式手动归入了项目，manualAssignment、hidden 与 pinned 为布尔值。七个大类为文档表格、图片视觉、音视频、业务文件夹、代码脚本、压缩与安装包、其他。细分例如表格、图片、视频、音频、文件夹，扩展名另列。来源保留原路径与盘符，并标注文档、下载、用户目录、云盘等位置。
 
 ## 元数据
 

@@ -17,11 +17,24 @@ def main():
     parser.add_argument("--instance", default=None)
     parser.add_argument("--es", type=Path)
     task = parser.add_mutually_exclusive_group()
+    task.add_argument("--virtual-refresh", action="store_true", help="后台原生刷新全盘虚拟项目树并输出匿名统计")
     task.add_argument("--refresh", action="store_true")
     task.add_argument("--rebuild-library", action="store_true")
     task.add_argument("--statistics", action="store_true")
     options = parser.parse_args()
     data = options.data_dir.resolve()
+    if options.virtual_refresh:
+        from time import sleep
+        from virtual_index import VirtualIndex
+        virtual = VirtualIndex(data)
+        virtual.refresh()
+        while (job := virtual.status())["state"] in ("scanning", "grouping"):
+            sleep(.2)
+        if job["state"] != "done":
+            raise SystemExit(job["error"] or job["state"])
+        with virtual.database() as db:
+            print(json.dumps(virtual.snapshot(db), ensure_ascii=False))
+        return
     if not (options.refresh or options.rebuild_library or options.statistics):
         from launcher_signal import LauncherSignal
         signal = LauncherSignal(data, False)
@@ -81,7 +94,7 @@ if __name__ == "__main__":
         main()
     except Exception as error:
         if sys.stderr is None:
-            if "--preload" in sys.argv[1:]:
+            if {"--preload", "--virtual-refresh"}.intersection(sys.argv[1:]):
                 sys.exit(1)
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, str(error), "IndexDesk · Everything", 0x10)

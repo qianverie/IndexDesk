@@ -30,4 +30,6 @@ IndexDesk 是 Windows 本地文件整理台。启动后可立即整理桌面、�
 
 [使用说明](使用说明.md) · [架构及接口说明](改版说明.md)
 
+全盘虚拟项目树提供独立的原生扫描、虚拟归类和分页 API。运行 `python -B main.py --virtual-refresh` 可无界面刷新并输出逐盘统计。[Phase 1 前端契约](docs/virtual-api.md)
+
 要移除本次安装创建的开始菜单与登录入口，可在原仓库目录运行 `.\安装开发版.ps1 -RemoveShortcuts`。此操作保留本机索引、固定项和项目关联。

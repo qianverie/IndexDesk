@@ -17,6 +17,7 @@ PYTHON_ZIP = "python-3.13.17-embed-amd64.zip"
 PYTHON_URL = "https://www.python.org/ftp/python/3.13.17/" + PYTHON_ZIP
 PYTHON_SHA256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"
 APP_FILES = (
+    "virtual_api.py", "virtual_index.py", "virtual_scan.py", "virtual_topics.py",
     "main.py", "desktop.py", "cleanup.py", "cleanup_sources.py", "cleanup_volumes.py", "cleanup_coverage.py",
     "cleanup_groups.py", "cleanup_group_sources.py", "organizer.py", "organizer_rules.py", "organizer_fs.py", "organizer_win32.py",
     "catalog.py", "native_index.py", "library.py", "preferences.py", "launcher_signal.py", "mutation_policy.py", "tray.py",

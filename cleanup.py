@@ -53,7 +53,7 @@ def win32_path(path):
 
 
 @contextmanager
-def metadata_handle(path, *, exclusive=False, directory=False, add_member=0, reserve_name=False):
+def metadata_handle(path, *, exclusive=False, directory=False, add_member=0, reserve_name=False, no_recall=False):
     access, share = (0x10000 | 0x80, 0) if exclusive else (0x80, 7)
     access |= add_member
     if directory and exclusive:
@@ -61,6 +61,8 @@ def metadata_handle(path, *, exclusive=False, directory=False, add_member=0, res
     if reserve_name and not exclusive:
         share = 3
     flags = 0x00200000 | (0x02000000 if directory else 0)
+    if no_recall:
+        flags |= 0x00100000  # FILE_FLAG_OPEN_NO_RECALL
     handle = kernel.CreateFileW(win32_path(path), access, share, None, 3, flags, None)
     check(handle != wt.HANDLE(-1).value)
     try:

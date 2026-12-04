@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import date, datetime, time, timezone
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 from cleanup import Cleanup, file_disk_usage, identity as file_identity, locked_directories, metadata_handle, rename_object
@@ -37,6 +37,8 @@ from project_playback import ProjectPlayback, identity
 from preferences import THEMES, Preferences
 from projects import DOCUMENTS, ENGINEERING, MODELS, Projects
 from window_chrome import WindowChrome
+from virtual_api import VirtualAPI
+from virtual_index import VirtualIndex
 
 
 PAGE_SIZE = 60
@@ -172,7 +174,11 @@ SYSTEM_LOCATIONS = {
 }
 
 
-class Desktop:
+class Desktop(VirtualAPI):
+    @cached_property
+    def _virtual(self):
+        return VirtualIndex(self._catalog.data)
+
     def __init__(self, catalog, library, source):
         self._catalog, self._library, self._source = catalog, library, source
         self._picked_index_tool = None

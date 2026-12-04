@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from io import BytesIO
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -114,6 +115,7 @@ def audit(base, output, stack):
     calls, dispatches, faults = Counter(), [], []
     break_action = set()
     menu_rows, menu_offsets, details = [], [], []
+    anchor_detail_fault = {}
 
     def bridge(name, args):
         calls[name] += 1
@@ -123,6 +125,12 @@ def audit(base, output, stack):
             return {"ok":True, "data":{"items":menu_rows[offset:offset+limit], "total":len(menu_rows)}}
         if name == "virtual_project":
             details.append((args[0],args[2]))
+            if args[3]==1 and args[0] in anchor_detail_fault:
+                fault=anchor_detail_fault.pop(args[0])
+                if fault=="unavailable":
+                    with patch.object(api._virtual,"database",side_effect=sqlite3.OperationalError("busy")):
+                        return endpoints[name](*args)
+                rpc(api,"edit","delete",args[0])
         if name == "virtual_action":
             action, path = args
             def boundary(system, actual):
@@ -515,6 +523,90 @@ def audit(base, output, stack):
     print("PASS delayed view switch, obsolete pages/errors, missing and off-page selections, both jump menus 0/30/60")
 
     assert {k for k in calls if k.startswith("virtual_")}==endpoints.keys() and len(endpoints)==13,calls
+    # Reproduce the publication, first-search and legacy-navigation races on the shipped page.
+    tab("整理")
+    large = rpc(api,"edit","create",None,None,"分页竞态")["projectId"]
+    for item in rpc(api,"items",None,0,200)["items"][:58]:
+        rpc(api,"edit","assign",large,item["path"])
+    mode("projects")
+    search = loc("[data-project-search]")
+    search.fill("分页竞态")
+    act("project").filter(has_text="分页竞态").click()
+    act("next").click()
+    expect(loc("[data-v-range]")).to_contain_text("51–")
+    gate.clear()
+    act("refresh").click()
+    expect(loc(".vt-progress")).to_be_visible()
+    hold("virtual_projects")
+    gate.set()
+    held()
+    expect(act("prev")).to_be_disabled()
+    expect(act("next")).to_be_disabled()
+    details.clear()
+    act("prev").evaluate("b=>{b.click();b.dispatchEvent(new MouseEvent('click',{bubbles:true}))}")
+    release()
+    expect(loc("[data-v-range]")).to_contain_text("1–50")
+    assert details==[(large,0)], details
+
+    # A response for the old snapshot can arrive even after the new first page.
+    hold("virtual_project")
+    act("next").click()
+    held()
+    act("refresh").click()
+    expect(loc("[data-v-range]")).to_contain_text("1–50")
+    release()
+    expect(loc("[data-v-range]")).to_contain_text("1–50")
+    expect(act("prev")).to_be_disabled()
+    print("PASS published page resets synchronously; obsolete pager and late detail ignored",flush=True)
+
+    search_results=[]
+    for query in ("分页竞态","没有这个项目XYZ"):
+        mode("types")
+        hold("virtual_projects")
+        mode("projects")
+        held()
+        search.fill(query)
+        expect(act("project")).to_have_count(1 if query=="分页竞态" else 0)
+        release()
+        expect(loc("[data-v-range]")).not_to_have_text("正在读取…")
+        search_results.append((act("project").count(),loc("[data-title]").inner_text(),
+                               loc("[data-v-range]").inner_text()))
+    print("first search",search_results,flush=True)
+
+    # The legacy anchor lookup returns real inventory data. Remove the selected
+    # group before releasing that lookup, so the following real detail RPC fails.
+    for fault in ("stale","unavailable","not_found"):
+        owner=rpc(api,"edit","create",None,None,"导航竞态")["projectId"]
+        rpc(api,"edit","assign",owner,str(anchor))
+        tab("项目")
+        anchor_detail_fault[owner]=fault
+        hold("virtual_project")
+        loc(f'[data-organize-project="{legacy}"]').click()
+        held()
+        assert not anchor_detail_fault, details
+        if fault=="stale":
+            mode("projects")
+            act("project").filter(has_text="分页竞态").click()
+            expect(loc("[data-v-range]")).to_contain_text("1–50")
+        observed=calls.copy()
+        release()
+        if fault=="stale":
+            expect(loc("[data-title]")).to_have_text("分页竞态")
+            expect(loc("[data-v-range]")).to_contain_text("1–50")
+        elif fault=="unavailable":
+            expect(loc("[data-v-range]")).to_have_text("本地数据库或系统操作暂不可用")
+            expect(loc("[data-title]")).to_have_text("发布素材交接")
+            rpc(api,"edit","delete",owner)
+        else:
+            expect(loc("[data-v-range]")).to_contain_text("1–50")
+            services=("virtual_summary","virtual_status","virtual_projects","virtual_items")
+            resumed=[k for k in services if calls[k]>observed[k]]
+            print("anchor recovery",loc("[data-title]").inner_text(),loc("[data-v-range]").inner_text(),
+                  act("project").count(),resumed,flush=True)
+            assert resumed==list(services) and act("project").count() and "1–50" in loc("[data-v-range]").inner_text()
+    assert search_results[0][1]=="分页竞态" and search_results[0][2].startswith("1–50")
+    assert search_results[1]==(0,"没有匹配的项目","共 0 项")
+
     assert source()==before and not faults, faults
     print("PASS 13 RPCs, 4 successful and 4 rejected desktop actions, sealed source contents",flush=True)
     for state,w in dict.fromkeys((c[0],c[1]) for c in checks):

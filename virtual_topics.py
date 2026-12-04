@@ -88,22 +88,35 @@ def _hashed_id(kind, key):
     return kind + "-" + hashlib.sha256(key.encode("utf8")).hexdigest()[:32]
 
 
+def engineering_key(path):
+    drive, tail = ntpath.splitdrive(path.replace("/", "\\"))
+    return (drive.upper() if len(drive)==2 and drive.endswith(":") else drive) + tail
+
+
 def project_id(kind, key):
     # Separate new roots from all historical IDs, including orphaned manual
     # assignments whose original anchor was absent at the time of migration.
-    identity = "root\0" + ntpath.normcase(key) if kind == "engineering" else key.casefold()
+    identity = "exact-root\0" + engineering_key(key) if kind == "engineering" else key.casefold()
     return _hashed_id(kind, identity)
 
 
 def remember_engineering_ids(db):
     # Capture the last published spelling before incremental scanning removes
     # any old items. Carry these bindings across later disappearance/reentry.
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='engineering_identity'").fetchone():
+    columns = {r[1] for r in db.execute("PRAGMA table_info(engineering_identity)")}
+    if "exact_root" in columns:
         return
-    db.execute("CREATE TABLE engineering_identity(root TEXT PRIMARY KEY, pid TEXT UNIQUE)")
-    for root, pid in db.execute("SELECT DISTINCT engineering,project_id FROM item WHERE engineering<>''"):
-        if pid == _hashed_id("engineering", root.casefold()):
-            db.execute("INSERT INTO engineering_identity VALUES (?,?)", (ntpath.normcase(root), pid))
+    if columns:
+        # Prior root keys had already lost spelling. Only the published
+        # inventory can prove which actual root owned a historical ID.
+        db.execute("DROP TABLE engineering_identity")
+    db.execute("CREATE TABLE engineering_identity(exact_root TEXT PRIMARY KEY, pid TEXT UNIQUE)")
+    for pid, root in db.execute("""SELECT project_id,min(engineering) FROM item
+            WHERE engineering<>'' GROUP BY project_id HAVING count(DISTINCT engineering)=1"""):
+        historical = (_hashed_id("engineering", root.casefold()),
+                      _hashed_id("engineering", "root\0" + ntpath.normcase(root)))
+        if pid in historical:
+            db.execute("INSERT INTO engineering_identity VALUES (?,?)", (engineering_key(root), pid))
 
 
 def build_projects(db):
@@ -168,8 +181,8 @@ def build_projects(db):
     engineering = list(db.execute("SELECT DISTINCT engineering FROM item WHERE engineering<>''"))
     db.execute("CREATE TEMP TABLE engineering(root TEXT PRIMARY KEY, pid TEXT)")
     for root, in engineering:
-        key = ntpath.normcase(root)
-        row = db.execute("SELECT pid FROM engineering_identity WHERE root=?", (key,)).fetchone()
+        row = db.execute("SELECT pid FROM engineering_identity WHERE exact_root=?",
+                         (engineering_key(root),)).fetchone()
         pid = row[0] if row else project_id("engineering", root)
         db.execute("INSERT INTO engineering VALUES (?,?)", (root, pid))
         db.execute("INSERT INTO project VALUES (?,?,'engineering',0)", (pid, ntpath.basename(root) or root))

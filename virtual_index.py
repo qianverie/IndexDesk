@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import time
 import uuid
+import weakref
 
 from catalog import enable_wal
 from virtual_scan import fixed_volumes, scan
@@ -109,6 +110,7 @@ class VirtualIndex:
     def __init__(self, data, volumes=fixed_volumes):
         self.home = Path(data).resolve()
         self.volumes = volumes
+        self._retry_scheduled = threading.Lock()
         self.inventory = self.home / "virtual-inventory.sqlite3"
         self.prefs = self.home / "virtual-settings.sqlite3"
         self.guard = self.home / "virtual-job.sqlite3"
@@ -211,24 +213,58 @@ class VirtualIndex:
             return pending or "replace"
         return None
 
+    @staticmethod
+    def _needs_reclaim(state):
+        return (bool(state.get("reclaimPending")) or
+                state["state"] in ("failed", "interrupted") and "reclaimPending" not in state)
+
+    def schedule_reclaim(self, state):
+        if not self._needs_reclaim(state) or not self._retry_scheduled.acquire(blocking=False):
+            return
+        # One sleeping callback per live index, with no open database or job
+        # lease. The weak reference also lets abandoned profiles shut down.
+        owner = weakref.ref(self)
+        def retry():
+            index = owner()
+            if index is None:
+                return
+            pending = None
+            try:
+                if index.prefs.is_file():
+                    pending = index.status()
+            except sqlite3.Error:
+                # Leave the durable marker intact and back off before retrying.
+                pending = state
+            finally:
+                index._retry_scheduled.release()
+            if pending:
+                index.schedule_reclaim(pending)
+        timer = threading.Timer(2, retry)
+        timer.daemon = True
+        timer.start()
+
     def status(self):
         with self.settings_db() as db:
             state = read_setting(db, "job", IDLE)
-            if state["state"] in ("scanning", "grouping") or state.get("reclaimPending"):
+            if state["state"] in ("scanning", "grouping") or self._needs_reclaim(state):
                 # A dead process releases the SQLite lease and rolls back its inventory transaction.
                 guard = self._claim()
                 if guard is not None:
                     with closing(guard):
                         state = read_setting(db, "job", IDLE)
-                        if state["state"] in ("scanning", "grouping"):
+                        interrupted = state["state"] in ("scanning", "grouping")
+                        if interrupted:
                             with self.database() as published:
                                 committed = self.snapshot(published).get("jobId") == state["jobId"]
                             state.update(state="done" if committed else "interrupted",
                                          error="" if committed else "刷新进程已退出")
-                        if state["state"] in ("done", "interrupted", "failed"):
+                        if interrupted or self._needs_reclaim(state):
+                            previous = state.copy()
                             state["reclaimPending"] = self._reclaim_unpublished(db, state.get("reclaimPending"))
-                            put(db, "job", state)
-                            db.commit()
+                            if interrupted or state != previous:
+                                put(db, "job", state)
+                                db.commit()
+            self.schedule_reclaim(state)
             return state
 
     def refresh(self):
@@ -298,8 +334,10 @@ class VirtualIndex:
             with self.settings_db() as db:
                 state["reclaimPending"] = self._reclaim_unpublished(db)
                 put(db, "job", state)
+        self.schedule_reclaim(state)
 
     def snapshot(self, db):
+        self.schedule_reclaim(read_setting(db, "job", IDLE))
         row = db.execute("SELECT value FROM snapshot WHERE id=1").fetchone()
         latest = json.loads(row[0]) if row else {"drives": {}, "lastRefresh": None, "rulesRevision": None}
         current = read_setting(db, "rules", DEFAULT_RULES)["revision"]

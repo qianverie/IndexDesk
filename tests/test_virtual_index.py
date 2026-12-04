@@ -498,6 +498,89 @@ class VirtualTreeTests(unittest.TestCase):
         self.assertEqual(self.slot_usage(retired)[1],0)
         self.assertEqual(self.call("items")["total"],2)
 
+    def test_old_terminal_reclamation_runs_once(self):
+        from virtual_index import put
+        original = self.make(self.c, "original.txt", b"keep")
+        self.refresh()
+        index = self.api._virtual
+        abandoned = self.inactive_path()
+        for terminal in ("failed","interrupted"):
+            with closing(sqlite3.connect(abandoned)) as db, db:
+                for batch in range(4):
+                    db.executemany("INSERT INTO directory VALUES (?,zeroblob(16384))",
+                                   [(f"{batch}/{i}",) for i in range(8)])
+                    db.commit()
+            before = self.slot_usage(abandoned)
+            with index.settings_db() as db:
+                put(db,"job",{"jobId":"old-job","state":terminal,"error":"old failure"})
+            with index.database() as reader:
+                with closing(index._claim()):
+                    self.assertNotIn("reclaimPending",self.call("status"))
+                    self.assertEqual(self.slot_usage(abandoned),before)
+                with patch.object(index,"_reclaim_unpublished",wraps=index._reclaim_unpublished) as cleanup:
+                    for _ in range(3):
+                        result = self.call("status")
+                        self.assertEqual(result["state"],terminal)
+                        self.assertIsNone(result["reclaimPending"])
+                    cleanup.assert_called_once()
+                self.assertEqual(reader.execute("SELECT path FROM item").fetchone()[0],str(original))
+                self.assertEqual(reader.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+            self.assert_reclaimed(abandoned,before,terminal)
+
+    def test_summary_alone_finishes_retired_checkpoint(self):
+        from virtual_index import read_setting
+        old = self.make(self.c,"old.txt",b"original")
+        self.refresh()
+        index = self.api._virtual
+        with index.database() as reader:
+            self.make(self.c,"new.txt",b"new")
+            self.refresh()
+            self.assertEqual(self.call("status")["reclaimPending"],"checkpoint")
+            path = self.inactive_path()
+            before = self.slot_usage(path)
+            self.assertEqual(reader.execute("SELECT path FROM item").fetchone()[0],str(old))
+            self.assertEqual(reader.execute("PRAGMA integrity_check").fetchone()[0],"ok")
+        until = time.monotonic()+8
+        while True:
+            self.call("summary")
+            with index.settings_db() as db:
+                if read_setting(db,"job",{})["reclaimPending"] is None:
+                    break
+            self.assertLess(time.monotonic(),until)
+            time.sleep(.1)
+        after = self.slot_usage(path)
+        self.assertLess(after[0],before[0])
+        self.assertEqual(after[1],0)
+        print("summary checkpoint bytes/records",before,after,flush=True)
+        with closing(index._claim()) as lease:
+            self.assertIsNotNone(lease)
+
+    def test_exact_engineering_roots_survive_replacement_and_coexistence(self):
+        from virtual_topics import project_id
+        self.assertEqual(project_id("engineering","c:/Work/𐐀Project"),
+                         project_id("engineering",r"C:\Work\𐐀Project"))
+        self.assertNotEqual(project_id("engineering","C:/Work/Case"), project_id("engineering","C:/Work/case"))
+        old = self.make(self.c,"𐐀Project/package.json",b"")
+        external = self.make(self.d,"manual.txt",b"")
+        self.refresh()
+        pid = self.call("projects")["items"][0]["id"]
+        self.call("edit","assign",pid,str(external))
+        sibling = self.make(self.c,"𐐨Project/package.json",b"")
+        self.assertNotEqual(old.parent.stat().st_ino,sibling.parent.stat().st_ino)
+        self.assertNotEqual(project_id("engineering",str(old.parent)),project_id("engineering",str(sibling.parent)))
+        self.refresh()
+        groups = {p["title"]:p["id"] for p in self.call("projects")["items"]}
+        self.assertEqual(groups[old.parent.name],pid)
+        sibling_id = groups[sibling.parent.name]
+        self.assertNotEqual(pid,sibling_id)
+        old.unlink()
+        old.parent.rmdir()
+        self.restart()
+        self.refresh()
+        self.assertEqual([r["path"] for r in self.call("project",pid)["items"]],[str(external)])
+        self.assertEqual({r["path"] for r in self.call("project",sibling_id)["items"]},
+                         {str(sibling),str(sibling.parent)})
+
     @staticmethod
     def legacy_id(root):
         return "engineering-"+hashlib.sha256(str(root).casefold().encode("utf8")).hexdigest()[:32]
@@ -529,6 +612,36 @@ class VirtualTreeTests(unittest.TestCase):
                              {str(old),str(old/"package.json"),str(external)})
             self.assertEqual({i["path"] for i in self.call("project",groups["Strasse"])["items"]},
                              {str(sibling),str(sibling/"package.json")})
+
+    def test_prior_normalized_snapshot_does_not_transfer_assignment(self):
+        import ntpath
+        old = self.make(self.c,"𐐀Project/package.json",b"")
+        external = self.make(self.d,"outside.txt",b"")
+        self.refresh()
+        pid = self.call("projects")["items"][0]["id"]
+        normalized = ntpath.normcase(str(old.parent))
+        historical = "engineering-"+hashlib.sha256(("root\0"+normalized).encode()).hexdigest()[:32]
+        index = self.api._virtual
+        with index.settings_db() as prefs:
+            published = index.slot_path(slot(prefs)[0])
+        with closing(sqlite3.connect(published)) as db, db:
+            db.execute("DROP TABLE engineering_identity")
+            db.execute("CREATE TABLE engineering_identity(root TEXT PRIMARY KEY, pid TEXT UNIQUE)")
+            for table, field in (("project","id"),("item","project_id"),("project_distribution","project_id")):
+                db.execute(f"UPDATE {table} SET {field}=? WHERE {field}=?", (historical,pid))
+        self.call("edit","assign",historical,str(external))
+        old.unlink()
+        old.parent.rmdir()
+        sibling = self.make(self.c,"𐐨Project/package.json",b"")
+        self.refresh()
+        self.assertEqual([r["path"] for r in self.call("project",historical)["items"]],[str(external)])
+        self.make(self.c,"𐐀Project/package.json",b"")
+        self.restart()
+        self.refresh()
+        members = {r["path"] for r in self.call("project",historical)["items"]}
+        self.assertEqual(members,{str(external),str(old),str(old.parent)})
+        groups = {p["title"]:p["id"] for p in self.call("projects")["items"]}
+        self.assertNotEqual(groups[sibling.parent.name],historical)
 
     def test_unbound_historical_assignment_stays_separate_from_new_roots(self):
         external = self.make(self.d, "external.txt", b"")

@@ -17,7 +17,7 @@ window.mountVirtualTree = function(root, c) {
   const button = (act,label,attrs="") => `<button type="button" data-v="${act}" ${attrs}>${esc(label)}</button>`;
   let mode="projects", project=null, projectSearch="", projects=[], picked={}, expanded=new Set();
   let filters={}, offset=0, days=7, page=null, statusTimer, searchTimer, treeTimer;
-  let visible=false, firstProject=true, editing=false, refreshing=false;
+  let visible=false, firstProject=true, noProjectMatch=false, editing=false, refreshing=false;
   let epoch=0, treeTicket=0, pageTicket=0, summaryTicket=0, dialogTicket=0, intent=0;
   let jump=null, pendingAction=null;
   host.innerHTML=`<header class="vt-heading"><div><small>全盘只读索引 · 原文件零移动</small><h1>全盘虚拟分类与项目树</h1></div>
@@ -108,7 +108,10 @@ window.mountVirtualTree = function(root, c) {
     if(mode==="projects"){
       projects=more?projects.concat(data.items):data.items;
       const choseInitialProject=firstProject;
-      if(choseInitialProject){project=projects[0]||null;firstProject=false;}
+      if(choseInitialProject){
+        project=projects[0]||null;firstProject=false;
+        noProjectMatch=!project && Boolean(projectSearch);
+      }
       projectTree(data.total);
       return choseInitialProject;
     }else facetTree(data);
@@ -127,15 +130,25 @@ window.mountVirtualTree = function(root, c) {
     $("[data-total]").textContent="";$("[data-v-range]").textContent="正在读取…";
     $('[data-v="prev"]').disabled=$('[data-v="next"]').disabled=true;
   }
+  function resetPage(){
+    ++pageTicket;offset=0;clearPage();
+  }
   async function loadPage() {
+    offset=Math.max(0,offset);
     const ticket=++pageTicket, view=mode, id=project?.id, start=offset, f={...filters,...picked};
     const current=()=>visible && ticket===pageTicket && view===mode && id===project?.id && start===offset;
     clearPage();
     if(view==="projects" && firstProject)return;
+    if(view==="projects" && noProjectMatch){
+      $("[data-title]").textContent="没有匹配的项目";
+      $("[data-v-range]").textContent="共 0 项";
+      $(".vt-list").textContent="请调整左侧项目搜索词";
+      return;
+    }
     let data;
     try{
       data=view==="projects"&&id?await virtualCall("project",id,f,start,pageSize):
-        mode==="residue"?await virtualCall("residue",days,f,offset,pageSize):await virtualCall("items",f,offset,pageSize);
+        view==="residue"?await virtualCall("residue",days,f,start,pageSize):await virtualCall("items",f,start,pageSize);
     }catch(e){
       if(!current())return;
       if(view==="projects" && id && e.code==="not_found"){
@@ -198,7 +211,7 @@ window.mountVirtualTree = function(root, c) {
       statusTimer=setTimeout(()=>guarded(()=>poll(life)),650);
     }else{
       jobLabel=["failed","interrupted"].includes(job.state)?(job.error||"刷新中断，可重试"):"";
-      if(previous||start){offset=0;await Promise.all([summary(),reload()]);}
+      if(previous||start){resetPage();await Promise.all([summary(),reload()]);}
     }
     if(life===epoch)jobMessage();
   }
@@ -211,11 +224,12 @@ window.mountVirtualTree = function(root, c) {
   async function reload(){
     const before=pageTicket, tree=treeTicket+1;
     const choseInitialProject=await loadTree();
-    if(visible && tree===treeTicket && (choseInitialProject || before===pageTicket))await loadPage();
+    if(!visible || tree!==treeTicket)return;
+    if(choseInitialProject || before===pageTicket)await loadPage();
   }
   function reset(next){
     ++intent;++pageTicket;++treeTicket;clearTimeout(searchTimer);clearTimeout(treeTimer);
-    mode=next;project=null;firstProject=false;projectSearch="";picked={};filters={};offset=0;expanded.clear();
+    mode=next;project=null;firstProject=false;noProjectMatch=false;projectSearch="";picked={};filters={};offset=0;expanded.clear();
     $(".vt-tree").replaceChildren();clearPage();
     syncFilters();tools();
   }
@@ -228,25 +242,39 @@ window.mountVirtualTree = function(root, c) {
       else if(target.id){project={id:target.id,title:target.title};projectSearch=target.title.slice(0,256);}
       else {
         const ticket=intent, legacy=target.legacy;
+        let missingAnchorProject=false;
         if(legacy.anchor){
-          const path=legacy.anchor.toLowerCase();
+          const path=legacy.anchor;
           let start=0;
           while(life===epoch && ticket===intent){
             const result=await virtualCall("items",{keyword:legacy.anchor.slice(-256),category:"业务文件夹",visibility:"all"},start,50);
             if(life!==epoch||ticket!==intent)return;
-            const exact=result.items.find(i=>i.path.toLowerCase()===path);
+            const exact=result.items.find(i=>i.path===path);
             if(exact?.projectId){
-              const detail=await virtualCall("project",exact.projectId,null,0,1);
-              if(life!==epoch||ticket!==intent)return;
-              project=detail.project;
+              try{
+                const detail=await virtualCall("project",exact.projectId,null,0,1);
+                if(life!==epoch||ticket!==intent)return;
+                project=detail.project;
+              }catch(e){
+                if(life!==epoch||ticket!==intent)return;
+                if(e.code!=="not_found"){
+                  project={id:exact.projectId,title:legacy.title};
+                  syncFilters();tools();clearPage();
+                  $("[data-v-range]").textContent=e.message;
+                  message(e.message,true);
+                  await Promise.all([summary(),loadTree(),poll(life)]);
+                  return;
+                }
+                missingAnchorProject=true;
+              }
               break;
             }
             start+=50;if(start>=result.total)break;
           }
         }
         if(life!==epoch||ticket!==intent)return;
-        projectSearch=(project?.title||legacy.title).slice(0,256);
-        if(!project){
+        projectSearch=missingAnchorProject?"":(project?.title||legacy.title).slice(0,256);
+        if(!project && !missingAnchorProject){
           const matches=await virtualCall("projects",{keyword:projectSearch},0,projectLimit);
           if(life!==epoch||ticket!==intent)return;
           const exact=matches.items.filter(p=>p.title===legacy.title);
@@ -272,7 +300,7 @@ window.mountVirtualTree = function(root, c) {
         reset("projects");project={id:result.projectId,title:value};tools();
       }
       if(action==="delete"&&project?.id===id)project=null;
-      offset=0;await Promise.all([summary(),reload()]);
+      resetPage();await Promise.all([summary(),reload()]);
       if(life===epoch)message("已更新虚拟分组与条目");
     }catch(e){if(life===epoch){if(dialog.open)$(".vt-error").textContent=e.message;else message(e.message,true);}}
     finally{editing=false;dialog.querySelector("form").inert=false;}
@@ -304,7 +332,7 @@ window.mountVirtualTree = function(root, c) {
     if(v==="expand"){expanded.has(key)?expanded.delete(key):expanded.add(key);return loadTree();}
     if(v==="more")return loadTree(true);
     if(["project","facet","all"].includes(v)){
-      firstProject=false;filters={};picked={};project=projects.find(p=>v==="project"&&p.id===b.dataset.id)||null;
+      firstProject=false;noProjectMatch=false;filters={};picked={};project=projects.find(p=>v==="project"&&p.id===b.dataset.id)||null;
       if(v==="facet"){const type=mode==="types";picked[type?"category":"drive"]=key;expanded.add(key);if(child)picked[type?"subtype":"location"]=child;}
       offset=0;++intent;syncFilters();
       if(mode==="projects"){for(const e of $(".vt-tree").querySelectorAll("[aria-pressed]"))e.setAttribute("aria-pressed",String(e===b));}
@@ -314,7 +342,7 @@ window.mountVirtualTree = function(root, c) {
     if(v==="subtype"){filters.subtype=filters.subtype===b.dataset.value?"":b.dataset.value||"";return selectPage();}
     if(v==="next"||v==="prev"){
       if(!page || b.disabled)return;
-      const ticket=++intent;offset+=v==="next"?pageSize:-pageSize;
+      const ticket=++intent;offset=Math.max(0,offset+(v==="next"?pageSize:-pageSize));
       await loadPage();
       if(visible && ticket===intent && document.activeElement===document.body){
         (b.disabled?$(".vt-detail footer button:enabled"):b)?.focus({preventScroll:true});
@@ -364,8 +392,9 @@ window.mountVirtualTree = function(root, c) {
     const el=e.target;
     if(el.matches("[data-dest-query]")){guarded(()=>destinations());return;}
     if(el.matches("[data-project-search]")){
-      ++treeTicket;firstProject=false;projectSearch=el.value;clearTimeout(treeTimer);
-      treeTimer=setTimeout(()=>guarded(loadTree),120);
+      ++intent;++treeTicket;firstProject ||= noProjectMatch;noProjectMatch=false;
+      projectSearch=el.value;clearTimeout(treeTimer);
+      treeTimer=setTimeout(()=>guarded(page?loadTree:reload),120);
     }else if(el.dataset.filter==="keyword"){
       ++pageTicket;++intent;filters.keyword=el.value;clearTimeout(searchTimer);
       searchTimer=setTimeout(()=>guarded(selectPage),120);

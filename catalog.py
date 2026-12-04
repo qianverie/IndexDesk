@@ -267,7 +267,7 @@ class Everything:
     def has_tool(self):
         try:
             find_es(self.data, self.es_path)
-        except ValueError:
+        except (ValueError, OSError):
             return False
         return True
 

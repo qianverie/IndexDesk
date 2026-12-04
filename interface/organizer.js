@@ -26,6 +26,7 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   }
   const eligible = (g,f) => !recycleGroups.has(g.id)||f.canRecycle;
   const chosen = g => g.items.filter(f=>eligible(g,f)&&!excluded.has(f.path));
+  const targetPath = (f,g) => recycleGroups.has(g.id)?"Windows 回收站":f.target||"留在原位";
   function navigation(){
     const cfg=snap?.config||{};
     nav.innerHTML=`<b>整理预览</b>${Object.entries(sources).map(([k,v])=>btn(k,v,"",`aria-pressed="${source===k}"`)).join("")}
@@ -41,13 +42,13 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   function groupRow(g){
     return `<div class="cat-row ${g.route===route?"selected":""}"><input type="checkbox" data-group="${g.id}" aria-label="勾选整组 ${esc(g.category==="项目"?g.title:g.route)}">
       <button class="cat-row-left" data-do="group" data-id="${g.id}">${swatch(g)}<span class="cat-row-info"><span class="cat-row-name">${esc(g.title)}</span><span class="cat-row-dest">${esc(g.route)}${recycleGroups.has(g.id)?" · 回收站":""}</span></span></button>
-      <span class="cat-row-right"><b class="cat-row-count">${g.count} 项</b><small class="cat-row-size">${size(g.bytes)}</small></span></div>`;
+      <span class="cat-row-right"><b class="cat-row-count"></b><small class="cat-row-size"></small></span></div>`;
   }
   function fileRow(f,gallery,g){
     const available=eligible(g,f);
     const check=`<input type="checkbox" class="${gallery?"gal-check":""}" data-file="${f.id}" aria-label="选择 ${esc(f.name)}" ${available?(excluded.has(f.path)?"":"checked"):"disabled"}>`;
-    const target=recycleGroups.has(g.id)?"Windows 回收站":f.target||"留在原位";
-    const line=(key,path)=>`<span data-${key}-path title="${esc(path)}">${esc(friendlyPath(path))}</span>`;
+    const target=targetPath(f,g);
+    const line=(key,path)=>`<span data-${key}-path="${f.id}" title="${esc(path)}">${esc(friendlyPath(path))}</span>`;
     const paths=`<span class="proposal-paths">${line("source",f.path)}<b aria-label="移至">→</b>${line("target",target)}</span>`;
     if(gallery)return `<label class="gal-card"><span class="gal-thumb" data-thumb="${f.id}"><span>暂无预览</span>${check}</span><span class="gal-meta"><span class="gal-name" title="${esc(f.name)}">${esc(f.name)}</span>${paths}<span class="gal-size">${size(f.size)}</span></span></label>`;
     const ext=f.name.includes(".")?f.name.split(".").pop().slice(0,8).toUpperCase():"文件";
@@ -66,10 +67,13 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     let count=0, bytes=0, recycling=0;
     for(const g of snap.proposals){
       const selected=chosen(g), available=g.items.filter(f=>eligible(g,f)).length;
-      count+=selected.length; bytes+=selected.reduce((n,f)=>n+f.size,0);
+      const groupBytes=selected.reduce((n,f)=>n+f.size,0);
+      count+=selected.length; bytes+=groupBytes;
       if(recycleGroups.has(g.id))recycling+=selected.length;
       const box=host.querySelector('[data-group="'+g.id+'"]');
-      if(box){box.disabled=!available;box.checked=available>0&&selected.length===available;box.indeterminate=selected.length>0&&!box.checked;}
+      box.disabled=!available;box.checked=available>0&&selected.length===available;box.indeterminate=selected.length>0&&!box.checked;
+      box.parentElement.querySelector(".cat-row-count").textContent=selected.length+" 项";
+      box.parentElement.querySelector(".cat-row-size").textContent=size(groupBytes);
     }
     host.querySelector("[data-count]").textContent=count;
     host.querySelector(".sum-size").textContent=size(bytes);
@@ -130,6 +134,23 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
   async function selectionChanged(){
     await updateTargets();
     paint();
+  }
+  let pendingFileSelection=false;
+  async function syncFileTargets(){
+    do{
+      pendingFileSelection=false;
+      await updateTargets();
+    }while(pendingFileSelection);
+    const group=current();
+    const paths=new Map(group.items.map(f=>[f.id,targetPath(f,group)]));
+    for(const label of host.querySelectorAll("[data-target-path]")){
+      const path=paths.get(label.dataset.targetPath);
+      if(label.title!==path){
+        label.title=path;
+        label.textContent=friendlyPath(path);
+      }
+    }
+    sync();
   }
   async function scan(){
     recycleGroups.clear();
@@ -235,13 +256,25 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     if(history){batches=await api().organizer_history();paint();}
     else await scan();
   }
-  async function run(fn, lockNavigation=true){
+  async function run(fn, lockNavigation=true, keepFocus=false){
     if(busy)return;
-    busy=true;navigationLocked=lockNavigation;host.inert=nav.inert=true;message="";
-    try{await fn();}catch(e){message=String(e?.message||e);paint();}
+    busy=true;navigationLocked=lockNavigation;host.inert=!keepFocus;nav.inert=true;message="";
+    try{await fn();}catch(e){
+      message=String(e?.message||e);
+      if(!keepFocus)paint();
+      else{
+        let notice=host.querySelector("[data-selection-error]");
+        if(!notice){
+          notice=document.createElement("div");notice.className="notice";
+          notice.dataset.selectionError="";notice.setAttribute("role","status");host.prepend(notice);
+        }
+        notice.textContent=message;
+      }
+    }
     finally{busy=false;navigationLocked=false;host.inert=nav.inert=false;}
   }
   function clicks(e){
+    if(busy && e.target.closest("[data-group]")){e.preventDefault();return;}
     const el=e.target.closest("[data-do]");
     if(el)run(()=>act(el.dataset.do,el));
   }
@@ -269,7 +302,11 @@ window.mountInboxOrganizer = function(root, c, openProject, openOverview) {
     }else if(box.dataset.file){
       const f=current().items.find(v=>v.id===box.dataset.file);
       if(box.checked)excluded.delete(f.path);else excluded.add(f.path);
-      run(selectionChanged);
+      host.querySelector("[data-selection-error]")?.remove();
+      targetsReady=false;
+      sync();
+      pendingFileSelection=true;
+      run(syncFileTargets,true,true);
     }
   };
   document.addEventListener("keydown",e=>{

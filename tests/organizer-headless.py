@@ -10,7 +10,7 @@ import tempfile
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from catalog import Catalog, Everything
@@ -176,11 +176,84 @@ def audit(base, output):
         names=["a (1).txt","a.txt","b.txt"]
         for name in names:
             (downloads/name).write_text(name)
+        padding = [downloads / f"{i:02}.txt" for i in range(59)]
+        for path in padding:
+            path.write_bytes(b"x")
         click("downloads")
         def target(name,expected):
             row=page.get_by_label("选择 "+name,exact=True).locator("..")
             row.locator('[data-target-path]').filter(has_text=expected).wait_for()
             assert Path(row.locator('[data-target-path]').get_attribute("title")).name==expected
+
+        box = page.locator(".file-row input").nth(59)
+        assert box.get_attribute("aria-label") == "选择 a (1).txt"
+        group = page.get_by_label("勾选整组 文档")
+        apply = page.locator('[data-do="apply"]')
+
+        def remember_focus():
+            box.focus()
+            return box.evaluate("""el=>{
+                el.scrollIntoView({block:'center'});
+                const body=el.closest('.right-body');
+                window.savedSelection={box:el, body, top:body.scrollTop};
+                return body.scrollTop;
+            }""")
+
+        def verify_selection(count, checked, ready=True):
+            assert page.locator("[data-count]").inner_text() == str(count)
+            assert page.locator(".cat-row-count").inner_text() == f"{count} 项"
+            assert group.is_checked() == (count == 62)
+            assert group.evaluate("el=>el.indeterminate") == (0 < count < 62)
+            assert apply.is_enabled() == (bool(count) and ready)
+            assert box.is_checked() == checked
+            metrics = box.evaluate("""el=>{
+                const {box,body,top}=window.savedSelection;
+                return [el===box,el.closest('.right-body')===body,el.getRootNode().activeElement===box,
+                        body.scrollTop,top];
+            }""")
+            assert metrics[:3] == [True]*3 and metrics[3] == metrics[4] > 0, metrics
+            print("PASS row 60", "selected", count, "same box/container/focus", metrics[:3],
+                  "scrollTop", metrics[3], flush=True)
+
+        assert remember_focus() > 0
+        target("a.txt", "a (2).txt")
+        verify_selection(62, True)
+        # Hold the next target reply so focus and the apply lock are checked during the RPC too.
+        page.evaluate("""()=>{
+            const original=window.bridge;
+            window.bridge=async(method,args)=>{
+                if(method==='organizer_targets'){
+                    window.bridge=original;
+                    await new Promise(resolve=>window.releaseTargets=resolve);
+                }
+                return original(method,args);
+            };
+        }""")
+        page.keyboard.press("Space")
+        page.wait_for_function("()=>!!window.releaseTargets")
+        verify_selection(61, False, ready=False)
+        page.evaluate("window.releaseTargets()")
+        target("a.txt", "a (1).txt")
+        verify_selection(61, False)
+        shot("row-60-unchecked")
+        page.keyboard.press("Space")
+        target("a.txt", "a (2).txt")
+        verify_selection(62, True)
+        shot("row-60-checked")
+        click("invert")
+        page.get_by_text("留在原位",exact=True).first.wait_for()
+        assert remember_focus() > 0
+        verify_selection(0, False)
+        page.keyboard.press("Space")
+        target("a (1).txt", "a (1).txt")
+        verify_selection(1, True)
+        page.keyboard.press("Space")
+        box.locator("..").get_by_text("留在原位",exact=True).wait_for()
+        verify_selection(0, False)
+        for path in padding:
+            path.unlink()
+        click("refresh")
+        expect(page.locator(".file-row")).to_have_count(3)
         for include in (False,True):
             click("all")
             box=page.get_by_label("选择 a (1).txt",exact=True)
@@ -224,7 +297,7 @@ def audit(base, output):
             (custom/name).write_text(name,encoding="utf8")
         picked.append(custom)
         click("custom")
-        page.locator(".file-row").nth(1).wait_for()
+        page.get_by_label("选择 留下.txt",exact=True).wait_for()
         assert page.locator(".cat-row").count()==2
         verify_sizes("two groups")
         page.locator("[data-option=layout]").select_option("month")

@@ -33,6 +33,35 @@ class NativeIndexTests(unittest.TestCase):
         self.api.save_index_roots([{"path": str(p), "enabled": enabled} for p, enabled in paths])
         self.finished()
 
+    def test_unreadable_es_stays_offline_across_native_refreshes(self):
+        es = self.base / "es.exe"
+        es.touch()
+        self.api._source.es_path = es
+        is_file = Path.is_file
+
+        def check_file(path):
+            if path == es:
+                raise PermissionError(13, "Access denied", str(es), 5)
+            return is_file(path)
+
+        with patch.object(Path, "is_file", check_file):
+            cold = self.api.summary(check_connection=True)
+            self.assertFalse(cold["everythingConnected"])
+            self.assertFalse(cold["ready"])
+            self.api.refresh("")
+            self.finished()
+            new_file = self.docs / "offline-refresh.txt"
+            new_file.touch()
+            query = {"kind": "文件", "text": new_file.name}
+            self.assertEqual(self.api.page(query, 0)["count"], 0)
+            self.api.refresh("")
+            self.finished()
+            summary = self.api.summary(check_connection=True)
+            self.assertTrue(summary["ready"])
+            self.assertEqual(summary["indexMode"], "native")
+            self.assertFalse(summary["everythingConnected"])
+            self.assertEqual([row["path"] for row in self.api.page(query, 0)["items"]], [str(new_file)])
+
     def test_migrate_apps_only_search_pages_and_recognize_project(self):
         self.api._library.rebuild(lambda _: None, apps_only=True)
         self.assertFalse(self.api.summary()["ready"])

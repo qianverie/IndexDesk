@@ -6,6 +6,7 @@ import struct
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch, mock_open
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from moved_applications import find_moved_programs
@@ -30,7 +31,7 @@ class MovedApplicationsTest(unittest.TestCase):
             header=bytearray(76)
             header[:20]=bytes.fromhex("4c0000000114020000000000c000000000000046")
             struct.pack_into("<QI",header,44,stamp,6)
-            link.write_bytes(header)
+            self.enterContext(patch("moved_applications.open", mock_open(read_data=bytes(header))))
             def add(p):
                 with closing(catalog.connect()) as db, db:
                     db.execute("insert into files values(?,?,?,'exe')",(str(p),p.name,6))

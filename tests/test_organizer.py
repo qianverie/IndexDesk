@@ -298,7 +298,7 @@ class OrganizerTests(unittest.TestCase):
 
     def test_dry_run_protection_dismiss_and_stale(self):
         old=self.file("安全.txt")
-        for name in ["便携程序.exe","当前下载.crdownload","游戏.lnk","场景.blend","种子.mp4","种子.torrent"]:
+        for name in ["便携程序.exe","当前下载.crdownload","游戏.url","场景.blend","种子.mp4","种子.torrent"]:
             self.file(name)
         folder=self.inbox/"便携软件";folder.mkdir();(folder/"使用说明.txt").write_text("保留","utf8")
         result=self.org.scan()

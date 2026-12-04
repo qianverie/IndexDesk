@@ -36,6 +36,11 @@ class ApplicationChangesTest(unittest.TestCase):
             def matches(name):
                 f = LibraryFilter(kind="应用",text=name,relevance=True)
                 return {row.path for row in lib.page(f,0,100)[2]}
+            def menu_snapshot(home):
+                paths = {row["path"].lower():row["path"] for row in links}
+                return paths, json.dumps(sorted(paths))
+            self.enterContext(patch("library.menu_snapshot", side_effect=menu_snapshot))
+            self.enterContext(patch("library.start_menu_links", side_effect=lambda _: [r["path"] for r in links]))
             shell = {"links":links,"apps":registered}
             executable = Path(sys.base_prefix)/"pythonw.exe"
             self.assertTrue(executable.is_file())
@@ -47,7 +52,6 @@ class ApplicationChangesTest(unittest.TestCase):
                 for key in ("one","two"):
                     link = menu/key/"Profile Desk.lnk"
                     link.parent.mkdir()
-                    link.write_text(key)
                     links.append({"path":str(link),"target":str(first),"arguments":"--profile "+key})
                 refresh()
                 self.assertEqual(matches("Profile Desk"),{item["path"] for item in links})
@@ -90,7 +94,7 @@ class ApplicationChangesTest(unittest.TestCase):
                 del shell["appsError"]
                 refresh()
                 self.assertFalse(matches("Orbit Package"))
-                for item in links:Path(item["path"]).unlink()
+                links.clear()
                 updated.unlink()
                 files.clear()
                 refresh()

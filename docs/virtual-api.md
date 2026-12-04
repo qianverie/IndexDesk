@@ -48,11 +48,11 @@ offset 为从零开始的条目偏移，范围 0–2147483647。limit 为 1–20
 
 ## 扫描边界与一致性
 
-状态目录由现有 `--data-dir` 决定。清单、词干归属和路径搜索索引存入 `virtual-inventory.sqlite3`，规则与用户决定存入 `virtual-settings.sqlite3`，跨进程扫描锁使用 `virtual-job.sqlite3`。大清单使用 WAL 发布，检查点由后台扫描线程执行。
+状态目录由现有 `--data-dir` 决定。清单、词干归属和路径搜索索引使用 `virtual-inventory.sqlite3` 与 `virtual-inventory-next.sqlite3` 两个槽，当前槽由设置库中事务提交的指针决定。规则与用户决定存入 `virtual-settings.sqlite3`，跨进程扫描锁使用 `virtual-job.sqlite3`。两个槽使用 SQLite WAL。刷新会暂时占用两份清单及写日志的空间，后台线程在切换后回收前一槽。长时间读取旧快照可能延迟空间回收。
 
-Windows GetDriveTypeW 只选择 DRIVE_FIXED，从每个盘根向下枚举，包括各用户目录和数据盘。include 为空时覆盖所有固定盘。非空时收窄至列出的文件或目录子树。exclude 优先，其子树也排除。系统/程序根、用户 AppData、依赖与工具缓存、自身状态目录始终剪枝。枚举离线、召回标志、重解析点时直接跳过。标识文件或目录的名字本身构成工程证据，包括 worktree 的 .git 文件。工程内由最近的标识目录归属。其他业务文件夹及散落素材使用跨卷的通用名称、词干与共享前缀，抑制通用标签、日期、序号与生成名。算法不读取清单、文档或源文件内容。
+Windows GetDriveTypeW 只选择 DRIVE_FIXED，从每个盘根向下枚举，包括各用户目录和数据盘。include 为空时覆盖所有固定盘。非空时收窄至列出的文件或目录子树。exclude 优先，其子树也排除。系统/程序根、AppData、回收站、卷信息目录、自身状态目录及 exclude 始终剪枝。默认在父目录枚举时跳过点目录、依赖目录和已识别的软件内部目录。运行时可根据同目录内的 Conda、Scoop、Chocolatey、Go、Android SDK、Chromium 或 Unity 布局识别。显式 include 可以经过软剪枝祖先，进入列出的子树或单个文件。列出的目录包含其后代，硬边界继续生效。枚举离线、召回标志、重解析点时直接跳过。标识文件或目录的名字本身构成工程证据，包括 worktree 的 .git 文件。工程内由最近的标识目录归属。其他业务文件夹及散落素材使用跨卷的通用名称、词干与共享前缀，抑制通用标签、日期、序号与生成名。算法不读取清单、文档或源文件内容。
 
-每次刷新重新验证目录项的文件名、大小和修改时间，即使目录自身时间未变也能识别文件修改。复用签名相同的目录，更新改变的目录，移除本次不可见的目录。归属及汇总和条目在一个 SQLite 事务内发布。扫描时前台可读取上一个完整快照，设置与元数据单独保存。扫描期间改规则后，旧规则那轮仍可完成，比较 revision 后再启动一轮。进程意外退出后下次查询会对照作业锁与已提交 jobId，恢复 done 或 interrupted。可重试 failed/interrupted。已发布结果一直可读。
+每次刷新重新验证目录项的文件名、大小和修改时间，即使目录自身时间未变也能识别文件修改。复用签名相同的目录，更新改变的目录，移除本次不可见的目录。后台将已发布清单复制到备用槽，分批提交枚举结果，在该槽内重建归属与汇总。新快照就绪后，在设置库的短事务内切换当前槽。读请求固定清单和设置快照并验证作业号。中断时下次扫描从当前发布槽重新复制。旧版单库继续提供查询，首次成功刷新后使用新索引。扫描时前台可读取上一个完整快照，设置与元数据单独保存。扫描期间改规则后，旧规则那轮仍可完成，比较 revision 后再启动一轮。进程意外退出后下次查询会对照作业锁与已提交 jobId，恢复 done 或 interrupted。可重试 failed/interrupted。已发布结果一直可读。
 
 首次成功刷新前 snapshot 为 `{drives:{},lastRefresh:null,rulesRevision:null,needsRefresh:true}`。发布后含 `jobId,lastRefresh,seconds,drives,removedDirectories,rulesRevision,needsRefresh`。lastRefresh 为带时区的 UTC ISO 字符串。needsRefresh 表示缺少快照或已保存规则与快照不同。drives 以盘符为键。各盘包含 files、folders（有业务语义的文件夹）、directories（成功枚举目录）、pruned、prunedFolders、prunedFiles、denied、vanished、errors、changed、reused、seconds。pruned 是遇到的剪枝入口数量，未展开的子树不计入。失权或消失的路径本轮不展示，人工决定仍保留。扫描期间外部进程可以更改源目录，发布反映遍历时观察到的元数据。
 
@@ -78,4 +78,6 @@ if (selected) {
 }
 ```
 
-无界面命令为 `python -B main.py --virtual-refresh --data-dir <独立状态目录>`，等待后台刷新完成后输出匿名 JSON。Windows 实测脚本 `tests/measure_virtual.py <独立状态目录>` 每个进程执行一轮，使用相同状态连续执行两次即为冷建库和跨进程温刷新。[验收记录与无窗复现命令](virtual-verification.md)
+路径关键词按 SQLite 的 ASCII 小写规则编码为相邻字符对，FTS 选出候选后再次验证完整字面子串。单字符检索直接匹配路径。无条目人工调整时，项目详情采用项目汇总及有序成员索引，存在人工调整时继续按有效归属与可见性计算。
+
+无界面命令为 `python -B main.py --virtual-refresh --data-dir <独立状态目录>`，等待后台刷新完成后输出匿名 JSON。Windows 实测脚本 `tests/measure_virtual.py <独立状态目录>` 每个进程执行一轮，使用相同状态连续执行两次即为冷建库和跨进程温刷新。[Phase 1 基线](virtual-verification.md) · [Phase 1.5 实盘结果与复现命令](virtual-phase15-verification.md)

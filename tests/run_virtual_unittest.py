@@ -10,11 +10,16 @@ from unittest.mock import patch
 
 
 def guard_desktop(event, args):
+    if event == "open" and isinstance(args[0], str) and args[0].lower().endswith(".lnk"):
+        if args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
+            raise AssertionError("shortcut write during headless verification")
     if event.startswith("os.startfile"):
         raise AssertionError("desktop dispatch during headless verification")
     if event == "subprocess.Popen":
         # Windows may pass CreateProcess a null applicationName and a quoted commandLine.
         executable = args[0] or re.match(r'(?:"([^"]+)"|(\S+))', args[1].lstrip())[0].strip('"')
+        if "createshortcut" in str(args[1]).lower():
+            raise AssertionError("shortcut dispatch during headless verification")
         if Path(executable).name.casefold() in {"explorer.exe", "msedge.exe", "msedgewebview2.exe", "chrome.exe"}:
             raise AssertionError("desktop dispatch during headless verification")
 
@@ -41,6 +46,9 @@ def main():
         with (patch.dict(os.environ, env), patch.object(tempfile, "tempdir", env["TEMP"]),
               patch.object(subprocess.Popen, "__init__", hidden_child),
               patch.dict(sys.modules, {"playwright.sync_api": None}),
+              patch("library.shell_folder", side_effect=lambda key,fallback,public=False: Path(fallback)),
+              patch("library.windows_apps", return_value={"links": [], "apps": []}),
+              patch("windows_shell.readonly_menu", side_effect=AssertionError("menu during unit test")),
               patch("desktop.Desktop.run", side_effect=AssertionError("WebView during unit test"))):
             suite = unittest.defaultTestLoader.discover(str(repo/"tests"), pattern="test_*.py")
             result = unittest.TextTestRunner(verbosity=2).run(suite)

@@ -1,4 +1,5 @@
 """Name-only project evidence shared by all fixed volumes."""
+from collections import Counter
 import hashlib
 import ntpath
 import re
@@ -90,32 +91,55 @@ def project_id(kind, key):
 def build_projects(db):
     """Resolve observed stems once per snapshot, independently of directory ordering."""
     records = list(db.execute("""
-        SELECT seed, count(*), max(kind='folder') FROM item
+        SELECT seed, count(*), sum(kind='folder'), count(DISTINCT directory) FROM item
         WHERE engineering='' AND seed<>'' GROUP BY seed
     """))
     labels = {}
     counts = {}
-    for seed, count, folder in records:
+    spread = Counter()
+    for seed, count, folder, directories in records:
         key = seed.casefold()
+        spread[key] += directories
         labels.setdefault(key, seed)
-        old_count, old_folder = counts.get(key, (0, False))
-        counts[key] = old_count + count, folder or old_folder
+        old_count, old_folder = counts.get(key, (0, 0))
+        counts[key] = old_count + count, folder + old_folder
     keys = sorted(labels)
     supported = set()
     for left, right in zip(keys, keys[1:]):
         shared = prefix(left, right)
         if shared:
             supported.add(shared)
+    repeated_tokens = {key for key, (_, folders) in counts.items() if folders > 1
+                       and not CJK.search(key) and len(SEPARATORS.split(key)) == 1}
+    supported.difference_update(repeated_tokens)
     # Adjacent pairs establish evidence across the entire sorted name range.
+    breadth = Counter()
+    for key in keys:
+        for n in range(2, len(key)+1):
+            if key[:n] in supported:
+                breadth[key[:n]] += 1
     mapping = []
-    for seed, _, _ in records:
+    for seed, _, folder, _ in records:
         key = seed.casefold()
-        matches = [key[:n] for n in range(2, len(key)+1) if key[:n] in supported
-                   and (n == len(key) or prefix(key[:n], key) == key[:n])]
-        # A complete observed name is stronger evidence than a shared fragment.
-        match = next((s for s in matches if s in labels), matches[0] if matches else "")
-        if not match and (counts[key][0] >= 2 or counts[key][1]):
-            match = key
+        # A lone common token or a widely reused basename has insufficient
+        # evidence to link unrelated containers. Keep more specific phrases.
+        candidates = [key[:n] for n in range(2, len(key)+1) if key[:n] in supported
+                      and (n == len(key) or prefix(key[:n], key) == key[:n])]
+        # An observed, distinctive folder is independent evidence for its
+        # theme even when many deliverables have different suffixes.
+        anchors = [s for s in candidates if counts.get(s, (0, False))[1] and spread[s] <= 3
+                   and (len(CJK.findall(s)) >= 3 or len(SEPARATORS.split(s)) >= 2)]
+        matches = [s for s in candidates if breadth[s] <= 12 and spread[s] <= 8
+                   and (len(CJK.findall(s)) >= 3 or len(SEPARATORS.split(s)) >= 2
+                        or len(s) >= 6 and s in labels)]
+        match = min(anchors, key=len) if anchors else max(matches, key=len, default="")
+        # Repeated single-token folder names alone do not identify a shared
+        # owner for their entire descendant trees.
+        if key in repeated_tokens:
+            continue
+        if not match and spread[key] <= 8 and (counts[key][0] >= 2 or folder):
+            if len(key) >= 5 or len(CJK.findall(key)) >= 3 or folder and spread[key] == 1:
+                match = key
         if match:
             mapping.append((seed, project_id("topic", match), labels.get(match, seed[:len(match)])))
     db.execute("CREATE TEMP TABLE topic(seed TEXT PRIMARY KEY, pid TEXT, title TEXT)")

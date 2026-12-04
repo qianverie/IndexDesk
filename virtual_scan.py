@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import time
@@ -22,6 +23,34 @@ DEPS = (EXCLUDED_DIRECTORIES - {"temp", "tmp", "build", "dist", "obj", "target"}
     "appdata", ".gemini", ".orca", ".vscode-server", ".vscode-insiders", ".conda", ".pnpm-store",
     "androidsdk", "steamapps", ".terraform", "conda-meta", "conda-bld", "deriveddata",
 }
+HARD_DIRS = {"system volume information", "$recycle.bin", "appdata"}
+BUILD_BACKUP = re.compile(r"(?:build|dist|target|obj)[.-](?:bak|backup|old)(?:[._-].*)?$")
+
+
+def package_children(folder, entries):
+    """Recognize installations by their immediate directory listings."""
+    names = {name.casefold() for name, attrs, _, _ in entries if not attrs & BAD_ATTR}
+    drop = set()
+    if "conda-meta" in names or "pyvenv.cfg" in names:
+        drop.update({"envs", "pkgs", "lib", "libs", "include", "bin", "scripts", "library", "dlls",
+                     "condabin", "conda-meta", "share", "etc", "tools", "man", "conda-bld"})
+    if {"apps", "buckets", "shims"} <= names:
+        drop.update({"apps", "buckets", "shims", "cache", "persist"})
+    if "choco.exe" in names or folder.name.lower() == "chocolatey" and {"lib","bin"} <= names:
+        drop.update({"bin", "lib", "lib-bad", "lib-bkp", "tools", "extensions", "logs"})
+    if folder.name.lower() == "pkg" and (folder.parent.name.lower() == "go" or "sumdb" in names):
+        drop.update({"mod", "sumdb"})
+    if {"go.env", "src", "pkg", "bin"} <= names:
+        drop.update({"src", "pkg", "lib", "bin", "test", "misc", "api"})
+    if {"platform-tools", "build-tools"} <= names:
+        drop.update({"platform-tools","build-tools","platforms","system-images","ndk","emulator","sources"})
+    if "resources.pak" in names and {"chrome_elf.dll","libegl.dll","nw.dll"} & names:
+        drop.update({"resources", "locales", "swiftshader", "www"})
+    if "unityplayer.dll" in names:
+        drop.update(name[:-4]+"_data" for name in names if name.endswith(".exe"))
+    return drop
+
+
 MARKER_NAMES = {m.casefold() for m in MARKERS} | {
     "cmakelists.txt", "pom.xml", "build.gradle", "build.gradle.kts", "project.godot", "setup.py"}
 PLACES = {"downloads": "下载", "documents": "文档", "desktop": "桌面", "pictures": "图片",
@@ -136,6 +165,7 @@ def scan_volume(db, drive, root, settings, private, report):
         stats["directories"] += 1
         inside = not include or any(folder.is_relative_to(p) for p in include)
         valid = []
+        packaged = package_children(folder, entries)
         structural = (folder == root or folder in known or folder.name.casefold() in {"users", *PLACES}
                       or folder.parent.name.casefold() in {"users", "documents and settings"}
                       or folder.name.casefold().startswith("onedrive"))
@@ -150,12 +180,14 @@ def scan_volume(db, drive, root, settings, private, report):
             if attrs & BAD_ATTR or any(0xD800 <= ord(c) <= 0xDFFF for c in name):
                 prune(stats, is_dir)
                 continue
-            if (low in DEPS or low in PROTECTED_NAMES or (folder == root and low in ROOT_PRUNE)
-                    or (is_dir and engineering and low in {"build", "dist", "target", "obj"})
-                    or low.endswith((".egg-info", ".dist-info"))):
+            child = folder / name
+            hard = low in PROTECTED_NAMES or low in HARD_DIRS or (folder == root and low in ROOT_PRUNE)
+            soft = low in packaged or (is_dir and (low.startswith(".") or low in DEPS
+                    or low.endswith((".egg-info", ".dist-info"))
+                    or engineering and (low in {"build", "dist", "target", "obj"} or BUILD_BACKUP.fullmatch(low))))
+            if hard or (soft and not intersects(child, include)):
                 prune(stats, is_dir)
                 continue
-            child = folder / name
             if child == private or child in exclude:
                 prune(stats, is_dir)
                 continue
@@ -205,7 +237,13 @@ def scan_volume(db, drive, root, settings, private, report):
         if rows:
             # A former directory at this path may now be a file. Its obsolete
             # directory record is swept after traversal; transfer the path now.
-            db.executemany("INSERT OR REPLACE INTO item VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'')", rows)
+            for offset in range(0, len(rows), 2048):
+                db.executemany("INSERT OR REPLACE INTO item VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'')",
+                               rows[offset:offset+2048])
+                if offset + 2048 < len(rows):
+                    db.commit()
+        if stats["directories"] % 128 == 0:
+            db.commit()
         report(drive, stats)
     stats["seconds"] = round(time.monotonic() - started, 3)
     return stats
@@ -214,14 +252,15 @@ def scan_volume(db, drive, root, settings, private, report):
 def scan(db, settings, private, report, volumes=fixed_volumes, job_id=""):
     started = time.monotonic()
     db.execute("BEGIN IMMEDIATE")
+    db.execute("DELETE FROM snapshot")
     db.execute("CREATE TEMP TABLE seen(path TEXT PRIMARY KEY) WITHOUT ROWID")
     drives = {}
     for drive, root in volumes():
         drives[drive] = scan_volume(db, drive, root, settings, private, report)
     removed = db.execute("DELETE FROM directory WHERE path NOT IN (SELECT path FROM seen)").rowcount
     # FK cascade drops rows for deleted, newly excluded or inaccessible directories.
+    report("", {}, "grouping")
     if removed or any(s["changed"] for s in drives.values()):
-        report("", {}, "grouping")
         build_projects(db)
         db.execute("DELETE FROM distribution")
         db.execute("""INSERT INTO distribution SELECT drive,location,category,subtype,count(*) FROM item

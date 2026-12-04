@@ -18,23 +18,22 @@ CREATE TABLE IF NOT EXISTS item(
     name TEXT, kind TEXT, category TEXT, subtype TEXT, extension TEXT, drive TEXT, location TEXT,
     size INTEGER, stamp INTEGER, seed TEXT, anchor TEXT, engineering TEXT, project_id TEXT);
 CREATE INDEX IF NOT EXISTS item_directory ON item(directory);
-CREATE INDEX IF NOT EXISTS item_project ON item(project_id,category,subtype,name);
+CREATE INDEX IF NOT EXISTS member_page ON item(project_id,category,subtype,name COLLATE NOCASE,path);
 CREATE INDEX IF NOT EXISTS item_location ON item(drive,location);
-CREATE INDEX IF NOT EXISTS item_type ON item(category,subtype);
 CREATE INDEX IF NOT EXISTS item_ext ON item(extension,stamp);
 CREATE INDEX IF NOT EXISTS item_order ON item(category,subtype,name COLLATE NOCASE,path);
-CREATE VIRTUAL TABLE IF NOT EXISTS path_search USING fts5(path,content='item',content_rowid='rowid',
-    tokenize='trigram',detail=none);
-CREATE TRIGGER IF NOT EXISTS index_path AFTER INSERT ON item BEGIN
-    INSERT INTO path_search(rowid,path) VALUES (new.rowid,new.path);
+CREATE VIRTUAL TABLE IF NOT EXISTS path_pairs USING fts5(tokens,content='',detail=none,columnsize=0);
+CREATE TRIGGER IF NOT EXISTS add_pairs AFTER INSERT ON item BEGIN
+    INSERT INTO path_pairs(rowid,tokens) VALUES (new.rowid,path_tokens(new.path));
 END;
-CREATE TRIGGER IF NOT EXISTS forget_path AFTER DELETE ON item BEGIN
-    INSERT INTO path_search(path_search,rowid,path) VALUES ('delete',old.rowid,old.path);
+CREATE TRIGGER IF NOT EXISTS remove_pairs AFTER DELETE ON item BEGIN
+    INSERT INTO path_pairs(path_pairs,rowid,tokens) VALUES ('delete',old.rowid,path_tokens(old.path));
 END;
 CREATE TABLE IF NOT EXISTS project(id TEXT PRIMARY KEY,title TEXT,kind TEXT,total INTEGER);
 CREATE INDEX IF NOT EXISTS project_title ON project(title COLLATE NOCASE,id);
 CREATE TABLE IF NOT EXISTS distribution(drive TEXT,location TEXT,category TEXT,subtype TEXT,total INTEGER);
 CREATE TABLE IF NOT EXISTS project_distribution(project_id TEXT,drive TEXT,location TEXT,category TEXT,subtype TEXT,total INTEGER);
+CREATE INDEX IF NOT EXISTS project_facet ON project_distribution(project_id,category,subtype);
 CREATE TABLE IF NOT EXISTS snapshot(id INTEGER PRIMARY KEY,value TEXT);
 """
 PREFERENCES = """
@@ -61,6 +60,23 @@ CREATE TEMP VIEW entries AS
 DEFAULT_RULES = {"include": [], "exclude": [], "revision": 0}
 IDLE = {"state": "idle", "jobId": "", "drive": "", "counts": {}, "error": ""}
 ID_PATTERN = re.compile(r"(?:manual|topic|engineering)-[a-f0-9]{32}")
+
+
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ","abcdefghijklmnopqrstuvwxyz")
+
+
+def pair_token(pair):
+    return pair.encode("utf8").hex()
+
+
+def path_tokens(path):
+    path = path.translate(ASCII_LOWER)
+    return " ".join({pair_token(path[i:i+2]) for i in range(len(path)-1)})
+
+
+def slot(db):
+    row = db.execute("SELECT value FROM settings WHERE key='published'").fetchone()
+    return json.loads(row[0]) if row else [0, None]
 
 
 def read_setting(db, key, fallback):
@@ -104,16 +120,27 @@ class VirtualIndex:
 
     @contextmanager
     def database(self):
-        with closing(sqlite3.connect(self.inventory, timeout=10)) as db:
-            db.row_factory = sqlite3.Row
-            if hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
-                db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
-            db.execute("PRAGMA temp_store=MEMORY")
-            db.execute("ATTACH DATABASE ? AS prefs", (str(self.prefs),))
-            db.executescript(VIEWS)
-            db.execute("BEGIN")
-            yield db
-            db.commit()
+        while True:
+            with self.settings_db() as prefs:
+                number, job = slot(prefs)
+            with closing(sqlite3.connect(self.slot_path(number), timeout=10)) as db:
+                db.row_factory = sqlite3.Row
+                if hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
+                    db.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+                db.execute("PRAGMA temp_store=MEMORY")
+                db.execute("ATTACH DATABASE ? AS prefs", (str(self.prefs),))
+                db.executescript(VIEWS)
+                db.execute("BEGIN")
+                published = db.execute("SELECT value FROM snapshot WHERE id=1").fetchone()
+                # Pin the inventory first, then verify the pointer in the same
+                # preferences snapshot used for all overrides and rules.
+                if slot(db) != [number, job] or job and (not published or json.loads(published[0])["jobId"] != job):
+                    continue
+                yield db
+                return
+
+    def slot_path(self, number):
+        return self.home / "virtual-inventory-next.sqlite3" if number else self.inventory
 
     @contextmanager
     def settings_db(self):
@@ -208,14 +235,39 @@ class VirtualIndex:
                 last = now
         with closing(guard):
             try:
-                with closing(sqlite3.connect(self.inventory, timeout=10)) as db:
+                with self.settings_db() as prefs:
+                    active, _ = slot(prefs)
+                target = 1 - active
+                with (closing(sqlite3.connect(self.slot_path(active))) as source,
+                      closing(sqlite3.connect(self.slot_path(target), timeout=10)) as db):
+                    # Seed the unpublished slot from the last complete generation.
+                    # This also discards any committed batches left by a dead job.
+                    source.backup(db)
+                    db.create_function("path_tokens", 1, path_tokens)
                     db.execute("PRAGMA foreign_keys=ON")
                     db.execute("PRAGMA recursive_triggers=ON")
                     db.execute("PRAGMA temp_store=MEMORY")
-                    db.execute("PRAGMA wal_autocheckpoint=0")
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='path_search'").fetchone():
+                        db.executescript("""
+                            DROP TRIGGER index_path; DROP TRIGGER forget_path; DROP TABLE path_search;
+                            DELETE FROM directory; DELETE FROM project; DELETE FROM distribution;
+                            DELETE FROM project_distribution; DROP INDEX item_type; DROP INDEX item_project;
+                        """ + SCHEMA)
                     scan(db, self.rules(), self.home, report, self.volumes, state["jobId"])
-                    # Keep large publication/checkpoint I/O on the scanner thread.
-                    db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                    db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                with self.settings_db() as prefs:
+                    put(prefs, "published", [target, state["jobId"]])
+                # Retire the previous generation using SQLite's own WAL locks.
+                # Readers already holding it keep their original pages. A crash
+                # here only defers space reclamation until the slot is reused.
+                try:
+                    with (closing(sqlite3.connect(":memory:")) as blank,
+                          closing(sqlite3.connect(self.slot_path(active))) as retired):
+                        blank.executescript(SCHEMA)
+                        blank.backup(retired)
+                        retired.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                except sqlite3.Error:
+                    pass  # The generation pointer has already committed.
                 state.update(state="done", drive="")
             except Exception as exc:
                 # Status is safe for telemetry: never include a source path.

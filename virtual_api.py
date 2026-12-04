@@ -12,7 +12,7 @@ import uuid
 from cleanup import BAD_ATTR, metadata_handle, win32_path
 from library import openable_types
 from organizer_win32 import locked_directories
-from virtual_index import validate_id, validate_path
+from virtual_index import ASCII_LOWER, pair_token, slot, validate_id, validate_path
 from virtual_scan import FILETIME_EPOCH
 
 FIELDS = ("keyword", "drive", "location", "category", "subtype", "extension", "visibility")
@@ -67,12 +67,17 @@ def filters(value):
     return out
 
 
-def keyword_rows(word, include_titles):
-    # Short literals scan only the compact path index. Longer literals intersect
-    # three trigram posting lists and verify the exact literal on those rows.
+def keyword_rows(word, include_titles, pairs):
+    # Intersect up to three posting lists, then verify the complete literal.
+    # Older published generations retain their trigram read path until refresh.
     args = []
     candidate = ""
-    if len(word) >= 3:
+    if pairs and len(word) >= 2:
+        folded = word.translate(ASCII_LOWER)
+        positions = (0, (len(word)-2)//2, len(word)-2)
+        args.append(" AND ".join(dict.fromkeys(pair_token(folded[i:i+2]) for i in positions)))
+        candidate = "rowid IN (SELECT rowid FROM path_pairs WHERE path_pairs MATCH ?) AND "
+    elif not pairs and len(word) >= 3:
         positions = (0, (len(word)-3)//2, len(word)-3)
         pieces = dict.fromkeys(word[i:i+3] for i in positions)
         args.append(" AND ".join('"'+s.replace('"','""')+'"' for s in pieces))
@@ -89,7 +94,7 @@ def keyword_rows(word, include_titles):
     return "e.item_id IN ("+query+")", args
 
 
-def conditions(f, *, project="", stale_days=None, project_title=False):
+def conditions(db, f, *, project="", stale_days=None, project_title=False):
     sql, args = [], []
     for key, val in f.items():
         if key in ("visibility", "keyword"):
@@ -100,7 +105,8 @@ def conditions(f, *, project="", stale_days=None, project_title=False):
         sql.append("e.hidden=?")
         args.append(int(f.get("visibility") == "hidden"))
     if "keyword" in f:
-        query, values = keyword_rows(f["keyword"], project_title)
+        pairs = db.execute("SELECT 1 FROM sqlite_master WHERE name='path_pairs'").fetchone()
+        query, values = keyword_rows(f["keyword"], project_title, pairs)
         sql.append(query)
         args.extend(values)
     if project:
@@ -125,7 +131,7 @@ def groups(records):
 
 def facet_rows(db, f):
     if not set(f).issubset({"drive","location","category","subtype","visibility"}):
-        where, args = conditions(f)
+        where, args = conditions(db, f)
         return db.execute(f"""SELECT drive,location,category,subtype,count(*) FROM entries e
                     WHERE {where} GROUP BY 1,2,3,4""", args)
     query, args = cached_facets(f)
@@ -185,7 +191,7 @@ def project_rows(db, f, offset, limit):
         query = f"""SELECT p.id,p.title,p.kind,p.pinned,sum(f.total) AS total FROM ({facets}) f
             JOIN projects p ON p.id=f.project_id GROUP BY p.id HAVING sum(f.total)>0"""
     else:
-        where, args = conditions(f, project_title=True)
+        where, args = conditions(db, f, project_title=True)
         query = f"""SELECT p.id,p.title,p.kind,p.pinned,count(*) AS total
             FROM entries e JOIN projects p ON p.id=e.membership WHERE {where} GROUP BY p.id
             UNION ALL SELECT p.id,p.title,p.kind,p.pinned,0 FROM projects p
@@ -203,8 +209,13 @@ def project_rows(db, f, offset, limit):
 
 
 def item_page(db, f, offset, limit, *, project="", stale_days=None):
-    where, args = conditions(f, project=project, stale_days=stale_days)
-    if not project and stale_days is None and set(f).issubset({"drive","location","category","subtype","visibility"}):
+    where, args = conditions(db, f, project=project, stale_days=stale_days)
+    native_page = project and not f and not db.execute("SELECT 1 FROM prefs.overrides LIMIT 1").fetchone()
+    if native_page:
+        where, args = "e.project_id=?", [project]
+        grouped = groups(db.execute("""SELECT category,subtype,sum(total) FROM project_distribution
+            WHERE project_id=? GROUP BY category,subtype ORDER BY 1,2""", args))
+    elif not project and stale_days is None and set(f).issubset({"drive","location","category","subtype","visibility"}):
         grouped = distributions(db, f)[1]
     else:
         grouped = groups(db.execute("SELECT category,subtype,count(*) FROM entries e WHERE " +
@@ -319,7 +330,7 @@ class VirtualAPI:
             raise ValueError("此操作无需路径")
         with self._virtual.settings_db() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("ATTACH DATABASE ? AS inventory", (str(self._virtual.inventory),))
+            db.execute("ATTACH DATABASE ? AS inventory", (str(self._virtual.slot_path(slot(db)[0])),))
             if project_id and not db.execute("""SELECT 1 FROM (
                 SELECT id FROM inventory.project UNION ALL SELECT id FROM changes WHERE title IS NOT NULL)
                 WHERE id=? AND NOT EXISTS(SELECT 1 FROM changes WHERE id=? AND deleted=1)""",

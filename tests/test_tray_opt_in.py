@@ -258,7 +258,7 @@ class TrayTests(unittest.TestCase):
     def test_desktop_count_uses_archivable_files_only(self):
         root = self.data / "Desktop"
         root.mkdir()
-        for name in ("one.txt", "kept.txt", "setup.msi", "game.lnk", "current.torrent", "current.mp4"):
+        for name in ("one.txt", "kept.txt", "setup.msi", "game.url", "current.torrent", "current.mp4"):
             (root / name).write_bytes(b"fixture")
         (self.data / "outside.txt").touch()
         org = Organizer(self.data, kept=lambda _: {root / "kept.txt"})

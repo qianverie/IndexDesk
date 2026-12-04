@@ -22,7 +22,6 @@ class RegisteredMenuTests(unittest.TestCase):
 
             def link(stem, title, target, arguments="", app_id=""):
                 path = str(base / (stem + ".lnk"))
-                Path(path).touch()
                 shortcuts[path.lower()] = path
                 links.append(dict(path=path, displayName=title, target=target, arguments=arguments, appId=app_id))
                 return path

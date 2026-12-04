@@ -364,6 +364,118 @@ class VirtualTreeTests(unittest.TestCase):
         self.assertEqual(self.call("items",{"keyword":"report-alpha"})["total"],0)
         self.assertEqual(self.call("items",{"keyword":"different.pdf"})["items"][0]["path"],str(new))
 
+    def test_package_layouts_and_targeted_include(self):
+        selected = self.make(self.c, ".hidden/node_modules/client/A.txt", b"selected")
+        for name in (".hidden/node_modules/other/B.txt","Conda/conda-meta/history","Conda/envs/X/C.txt",
+                     "Scoop/apps/X/D.txt","Scoop/shims/E.txt","Scoop/buckets/F.txt",
+                     "Chocolatey/bin/choco.exe","Chocolatey/lib/X/G.txt","go/pkg/mod/H.txt",
+                     "Game/UnityPlayer.dll","Game/Test.exe","Game/Test_Data/I.txt",
+                     "Browser/resources.pak","Browser/libEGL.dll","Browser/resources/J.txt",
+                     "Windows/.hidden/K.txt","Ordinary/go/notes.txt","Ordinary/resources/art.png"):
+            self.make(self.c, name, b"x")
+        with patch("virtual_scan.directory_entries", wraps=directory_entries) as enum:
+            self.refresh()
+        visited = {c.args[0] for c in enum.call_args_list}
+        for path in (".hidden","Conda/envs","Scoop/apps","Chocolatey/lib","go/pkg/mod",
+                     "Game/Test_Data","Browser/resources","Windows"):
+            self.assertNotIn(self.c/path,visited)
+        self.assertIn(self.c/"Ordinary/resources",visited)
+        self.assertIn(self.c/"Ordinary/go",visited)
+        self.call("save_rules",[str(selected.parent),str(self.c/"Windows/.hidden")],[])
+        self.refresh()
+        paths = {r["path"] for r in self.call("items")["items"]}
+        self.assertEqual(paths, {str(selected),str(selected.parent)})
+
+    def test_reused_tokens_and_specific_phrases(self):
+        for i in range(14):
+            self.make(self.c, f"docs/{i}/Universal {chr(65+i)}.pdf", b"")
+            self.make(self.c, f"docs/{i}/Thumbnail.jpg", b"")
+        for part in ("Tiny Clover map.png","Tiny Clover brief.xlsx","Tiny Bay invoice.pdf","Tiny Bay logo.png"):
+            self.make(self.d,"docs/"+part,b"")
+        self.refresh()
+        projects = {p["title"]:p["total"] for p in self.call("projects")["items"]}
+        self.assertEqual(projects, {"Tiny Clover":2,"Tiny Bay":2})
+
+    def test_distinctive_folder_keeps_many_different_suffixes(self):
+        self.make(self.c, "Downloads/浮光舟")
+        for i in range(20):
+            self.make(self.d, f"Documents/{i}/浮光舟{chr(0x4e10+i)}稿.xlsx", b"")
+            self.make(self.d, f"Documents/{i}/Kit/data.tmp", b"")
+        self.refresh()
+        projects = {p["title"]:p["total"] for p in self.call("projects")["items"]}
+        self.assertEqual(projects["浮光舟"],21)
+        self.assertNotIn("Kit",projects)
+
+    def test_interruption_after_committed_batch(self):
+        self.make(self.c, "initial.txt", b"")
+        before = self.refresh()
+        for i in range(140):
+            self.make(self.c, f"sub{i}/item.pdf", b"")
+        script = """
+import os,sys,time
+from pathlib import Path
+from virtual_index import VirtualIndex
+import virtual_scan
+source = virtual_scan.directory_entries
+calls = 0
+def abort(path,volume):
+    global calls
+    calls += 1
+    if calls == 135:
+        os._exit(79)
+    return source(path,volume)
+virtual_scan.directory_entries = abort
+index = VirtualIndex(sys.argv[1],lambda:[("C:",Path(sys.argv[2]))])
+index.refresh()
+time.sleep(20)
+"""
+        with self.api._virtual.database() as reader:
+            proc = subprocess.run([sys.executable,"-B","-c",script,str(self.state),str(self.c)],
+                                  creationflags=subprocess.CREATE_NO_WINDOW, timeout=30, check=False)
+            self.assertEqual(proc.returncode,79)
+            self.restart()
+            self.assertEqual(self.call("status")["state"],"interrupted")
+            self.assertEqual(self.call("summary")["snapshot"]["jobId"],before["jobId"])
+            self.assertEqual(self.call("items")["total"],1)
+            self.refresh()
+            self.assertEqual(reader.execute("SELECT count(*) FROM item").fetchone()[0],1)
+        self.assertEqual(self.call("items",{"extension":"pdf"})["total"],140)
+
+    def test_old_schema_query_and_rebuild(self):
+        import sqlite3
+        from virtual_index import slot
+        p = self.make(self.c, "合同%_Az😀.pdf", b"")
+        self.refresh()
+        pid = self.call("edit","create",None,None,"Planning")["projectId"]
+        self.call("edit","assign",pid,str(p))
+        with self.api._virtual.settings_db() as prefs:
+            active = self.api._virtual.slot_path(slot(prefs)[0])
+        with closing(sqlite3.connect(active)) as db:
+            db.executescript("""
+                DROP TRIGGER add_pairs; DROP TRIGGER remove_pairs; DROP TABLE path_pairs;
+                DROP INDEX member_page;
+                CREATE INDEX item_type ON item(category,subtype);
+                CREATE INDEX item_project ON item(project_id,category,subtype,name);
+                CREATE VIRTUAL TABLE path_search USING fts5(path,content='item',tokenize='trigram',detail=none);
+                INSERT INTO path_search(path_search) VALUES ('rebuild');
+                CREATE TRIGGER index_path AFTER INSERT ON item BEGIN SELECT 1; END;
+                CREATE TRIGGER forget_path AFTER DELETE ON item BEGIN SELECT 1; END;
+            """)
+        # Phase 1 has only the original inventory filename and no slot pointer.
+        with (closing(sqlite3.connect(active)) as src,
+              closing(sqlite3.connect(self.api._virtual.inventory)) as dest):
+            src.backup(dest)
+        with self.api._virtual.settings_db() as prefs:
+            prefs.execute("DELETE FROM settings WHERE key='published'")
+        self.restart()
+        for phase in range(2):
+            for word in ("合同","%_","aZ","😀.","%",str(p.parent)[-1]+chr(92)):
+                self.assertEqual(self.call("items",{"keyword":word})["total"],1)
+            self.assertEqual(self.call("project",pid)["total"],1)
+            if phase == 0:
+                self.restart()
+                self.refresh()
+
     def test_alternate_enumerator_and_main_entrypoint(self):
         from virtual_scan import kernel
         from overview_fixture import overview_fixture

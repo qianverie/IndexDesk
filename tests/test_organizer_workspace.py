@@ -78,7 +78,7 @@ class WorkspaceRouting(unittest.TestCase):
         expected = {"Screenshot 2026.png":"截图","肖像.jpg":"图片","演示.pptx":"文档","数据.csv":"文档",
                     "调研.md":"文档","源码.tar":"压缩包","程序.dmg":"安装包","拍摄.mov":"音视频",
                     "配音.wav":"音视频","图表.xyz":"其他","花园手册.pdf":"项目/春季"}
-        for name in [*expected,"模型.blend","系统快捷方式.lnk"]:
+        for name in [*expected,"模型.blend","系统快捷方式.url"]:
             (self.source/name).touch()
         groups=self.scan()
         paths={row["name"]:Path(group["dest"]).relative_to(self.archive).as_posix()

@@ -85,7 +85,9 @@ class MutationRPC(unittest.TestCase):
         (marker/"pyproject.toml").write_bytes(b"")
         inner=marker/"file.txt";inner.write_bytes(b"protected")
         self.assert_protected(inner)
-        for name in ("shortcut.LnK","page.url","Desktop.INI"):
+        from mutation_policy import name_allowed
+        self.assertFalse(name_allowed("shortcut.LnK"))
+        for name in ("page.url","Desktop.INI"):
             path=self.root/name
             path.write_bytes(b"protected")
             self.assert_protected(path)
